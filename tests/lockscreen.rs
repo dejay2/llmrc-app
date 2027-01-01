@@ -254,11 +254,14 @@ impl Pc {
         let dir = dir.join("pictures");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join(format!("lock-{name}.png"));
-        self.ok(&["shot", "office", "--out", file.to_str().unwrap()]);
-        let img = image::open(&file).unwrap().to_rgb8();
-        let colours: std::collections::HashSet<_> = img.pixels().map(|p| p.0).collect();
-        assert!(colours.len() > 100, "{name}: {} colours", colours.len());
-        img
+        // Windows draws the clock of a new login screen before what is behind it.
+        eventually(&format!("a whole picture of {name}"), || {
+            self.ok(&["shot", "office", "--out", file.to_str().unwrap()]);
+            let img = image::open(&file).unwrap().to_rgb8();
+            let colours: std::collections::HashSet<_> = img.pixels().map(|p| p.0).collect();
+            let n = colours.len();
+            (n > 100).then_some(img).ok_or(format!("{n} colours"))
+        })
     }
 }
 
