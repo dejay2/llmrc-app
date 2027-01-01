@@ -100,11 +100,13 @@ function Press-Update($version) {
 }
 # What starts at login, if llmrc does. Windows makes that list for the first entry.
 function AtLogin { (Get-ItemProperty $run -ErrorAction Ignore).llmrc }
+# The copy of llmrc that runs the installer. Others have an updater.exe too.
+function Updater { Get-Process updater -ErrorAction Ignore | Where-Object Path -eq "$mine\updates\updater.exe" }
 # Lets the update end before it asks llmrc for its version: Windows cannot replace
 # a program that runs, so asking all the time can stop the installer.
 function Updated($what) {
-  Check "$what has begun" { (Get-Process updater -ErrorAction Ignore) -or (Version) -eq '99.0.0' } 30
-  Get-Process updater -ErrorAction Ignore | Wait-Process -Timeout 120
+  Check "$what has begun" { (Updater) -or (Version) -eq '99.0.0' } 30
+  Updater | Wait-Process -Timeout 120
   if ((Version) -ne '99.0.0') { throw "not so: $what. $(Get-Content "$mine\update.json" -Raw)" }
   Write-Host "ok: $what has worked"
 }
@@ -197,7 +199,7 @@ Picture 'failed'
 Remove-Item "$app\licences\wintun.txt" -Recurse
 
 # And now it works. By now it is on this computer already, so first forget it.
-Check 'nothing installs any more' { -not (Get-Process updater -ErrorAction Ignore) }
+Check 'nothing installs any more' { -not (Updater) }
 
 # Not if that would cut off whoever asked for it from elsewhere.
 Click '{"id":1,"do":"stop_sharing"}' | Out-Null
@@ -241,7 +243,7 @@ Other exec $me --patience 0 "& '$app\llmrc.exe' update" | Write-Host
 Updated 'an update started from elsewhere'
 Check 'and this computer is shared again' { Running 'host --service' } 60
 Check 'the other computer gets back in' { (Other exec $me hostname).Trim() -eq (hostname) } 60
-Check 'the update has ended' { -not (Get-Process updater -ErrorAction Ignore) } 60
+Check 'the update has ended' { -not (Updater) } 60
 Stop-Process $host2
 Install
 
