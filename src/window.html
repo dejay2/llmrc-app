@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmrc</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23db2777'/%3E%3Ctext x='32' y='32' dy='.35em' text-anchor='middle' font-family='system-ui,sans-serif' font-size='32' font-weight='600' fill='%23fff'%3EL%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light dark; font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --page: light-dark(#f5f5f7, #17181b); --card: light-dark(#fff, #212327); --ink: light-dark(#1c1d20, #ececef);
+    --soft: light-dark(#5d606a, #a4a8b3); --line: light-dark(#dcdde2, #383b42); --main: #be185d; --link: light-dark(#be185d, #f472b6);
+    --good: light-dark(#15803d, #4ade80); --bad: light-dark(#b91c1c, #fca5a5); --badcard: light-dark(#fef2f2, #3b1f22);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--page); color: var(--ink); }
+  main { max-width: 560px; margin: auto; padding: 20px 16px 32px; display: grid; gap: 14px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+  h2 { font-size: 16px; font-weight: 600; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+  .soft { color: var(--soft); font-size: 14px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .state { display: flex; gap: 9px; align-items: center; font-weight: 600; }
+  .state::before { content: ""; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--soft); flex: none; }
+  .state.on::before { background: var(--good); border-color: var(--good); }
+  button { font: inherit; font-weight: 500; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 7px; padding: 7px 14px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--soft); }
+  button.main { background: var(--main); border-color: var(--main); color: #fff; }
+  button.main:hover:not(:disabled) { background: #9d174d; }
+  button[aria-expanded=true] { border-color: var(--link); color: var(--link); }
+  button:disabled { opacity: .55; cursor: default; }
+  .small { padding: 4px 11px; font-size: 14px; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  textarea { width: 100%; font: 13px/1.5 Consolas, ui-monospace, monospace; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 7px; padding: 9px 11px; resize: none; }
+  fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
+  legend { padding: 0; font-weight: 500; margin-bottom: 4px; }
+  label { display: flex; gap: 9px; align-items: baseline; cursor: pointer; }
+  input { accent-color: var(--main); flex: none; }
+  .panel { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .pc { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .pc b { font-weight: 600; overflow-wrap: anywhere; }
+  .note { border-radius: 8px; padding: 10px 13px; background: var(--card); border: 1px solid var(--line); overflow-wrap: anywhere; }
+  .note.bad { background: var(--badcard); border-color: var(--bad); color: var(--bad); }
+  .note:empty { display: none; }
+</style>
+<main>
+  <h1 id="name">llmrc</h1>
+  <p class="note" id="msg" role="status"></p>
+
+  <section id="removed" hidden>
+    <h2>This computer was taken out of your group</h2>
+    <p>Another of your computers removed it. To use it with them again, start afresh and connect it with a new code.</p>
+    <div class="row"><button id="afresh">Start afresh</button></div>
+  </section>
+
+  <section>
+    <p class="state" id="state">Checking...</p>
+    <p class="soft" id="about"></p>
+    <div class="row"><button id="share" hidden>Share this computer</button><button id="unshare" hidden>Stop sharing</button></div>
+  </section>
+
+  <section>
+    <h2>Connect another computer</h2>
+    <p class="soft">Install llmrc on both. One makes a code, the other one enters it.</p>
+    <div class="row">
+      <button id="getcode" aria-expanded="false" aria-controls="codepanel">Make a code</button>
+      <button id="entercode" aria-expanded="false" aria-controls="enterpanel">Enter a code</button>
+    </div>
+    <div class="panel" id="codepanel" hidden>
+      <p>The computer that enters this code can <b>control this one</b>, and sees your other computers.</p>
+      <textarea id="code" rows="4" readonly aria-label="The code"></textarea>
+      <div class="row"><button class="main" id="copy">Copy the code</button><span class="soft" id="left"></span></div>
+      <p class="soft">On the other computer, open llmrc, choose Enter a code and paste it there.</p>
+      <p><b>Never give a code to somebody who called, messaged or emailed you.</b> It lets them use this computer.</p>
+    </div>
+    <form class="panel" id="enterpanel" hidden>
+      <p>You will be able to <b>control the computer that made the code</b>.</p>
+      <textarea id="paste" rows="4" required spellcheck="false" autocomplete="off" placeholder="llmrc-..." aria-label="Paste the code here"></textarea>
+      <fieldset>
+        <legend>Whose computer made it?</legend>
+        <label><input type="radio" name="whose" value="mine" required><span>Mine. All my computers will see each other.</span></label>
+        <label><input type="radio" name="whose" value="other"><span>Somebody else's. It learns nothing about my other computers.</span></label>
+      </fieldset>
+      <div class="row"><button class="main" id="connect">Connect</button></div>
+    </form>
+  </section>
+
+  <section>
+    <h2>Your computers</h2>
+    <p class="soft" id="none">None yet.</p>
+    <div id="list" style="display:grid;gap:12px" hidden></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const ws = new WebSocket(`ws://${location.host}/ws`);
+const waiting = new Map();
+let next = 1, now = null, sharing = false, ends = 0, drawn = "";
+// The code shown here: its key, whether we heard of it, and why it ended.
+let code = { key: "", heard: false, over: "" };
+
+const say = (text, bad) => { $("msg").textContent = text; $("msg").classList.toggle("bad", !!bad); if (text) $("msg").scrollIntoView({ block: "nearest" }); };
+const ask = what => new Promise((ok, no) => {
+  if (ws.readyState !== 1) return no({ code: "CLOSED", msg: "" });
+  const id = next++;
+  waiting.set(id, { ok, no });
+  ws.send(JSON.stringify({ id, ...what }));
+});
+
+// The same reasons as on the command line, without its commands.
+const why = (e, pc) => ({
+  CLOSED: "llmrc is no longer running. Close this window and open llmrc again.",
+  POPUP: "Your browser did not let this page open another one. Allow pop-ups for it, then try again.",
+  NOT_ALLOWED: `${pc} does not let this computer do that. On ${pc}, open llmrc and tick "May control this computer" next to ${now?.name}.`,
+  NOT_PAIRED: `${pc} no longer knows this computer. Make a code there and enter it here.`,
+  UNREACHABLE: `No answer from ${pc}. Is it on, online and shared? If the two are in different places, connect them once while both are on the same network, or make the code on this computer and enter it on the other.`,
+  BAD_CODE: "That code is wrong, was already used, or is more than 10 minutes old. Make a new one on the other computer.",
+  STOPPED: `Sharing is switched off on ${pc}.`,
+  REMOVED: "This computer was taken out of your group. Start afresh first.",
+  NOT_SHARED: "Share this computer first.",
+  NOT_STARTED: "llmrc was asked to share this computer, but did not start within 20 seconds.",
+  OWN_CODE: "That code is from this computer itself. Enter it on the other one. It still works.",
+  LINK_LOST: `The link to ${pc} closed.`,
+}[e.code] ?? e.msg);
+
+// Runs what a button does, with the button off meanwhile.
+async function run(button, doing, work, pc = "That computer") {
+  const label = button.textContent;
+  button.disabled = true;
+  if (doing) button.textContent = doing;
+  say("");
+  try { await work(); }
+  catch (e) { say(why(e, pc), true); }
+  button.disabled = false;
+  if (doing) button.textContent = label;
+}
+
+ws.onopen = () => ws.send(location.hash.slice(1));
+ws.onmessage = e => {
+  if (e.data.startsWith("token ")) return history.replaceState(null, "", "#" + e.data.slice(6));
+  const m = JSON.parse(e.data);
+  if (m.status) return show(m.status);
+  if (m.broken) { $("state").textContent = "Unknown"; $("state").classList.remove("on"); return say(m.broken, true); }
+  const w = waiting.get(m.id);
+  waiting.delete(m.id);
+  if (m.error) w.no(m.error); else w.ok(m.ok);
+};
+ws.onclose = () => {
+  for (const w of waiting.values()) w.no({ code: "CLOSED", msg: "" });
+  waiting.clear();
+  for (const b of document.querySelectorAll("button, input, textarea")) b.disabled = true;
+  $("state").textContent = "Unknown"; $("state").classList.remove("on");
+  say(why({ code: "CLOSED" }), true);
+  window.close();
+};
+
+function show(s) {
+  if (ends && s.code === code.key) {
+    code.heard = true;
+    if (!s.code_unused) { code.over = "It was used."; ends = 0; }
+  } else if (ends && code.heard) { code.over = "It does not work any more. Make a new one."; ends = 0; }
+  now = s;
+  sharing = s.sharing && !s.stopped;
+  $("name").textContent = s.name;
+  document.title = `${s.name} - llmrc`;
+  $("removed").hidden = !s.removed;
+  $("state").textContent = sharing ? "This computer is shared" : s.stopped ? "Sharing is stopped" : "This computer is not shared";
+  $("state").classList.toggle("on", sharing);
+  $("about").textContent = sharing
+    ? "Only computers you let in can reach it." + (s.at_login ? " It is shared again each time you log in." : "")
+    : "Nobody can reach it. You can still control your other computers from here.";
+  $("share").hidden = sharing;
+  $("unshare").hidden = !sharing;
+  $("getcode").textContent = sharing ? "Make a code" : "Share and make a code";
+  list(s);
+  tick();
+}
+
+const systems = { windows: "Windows", macos: "Mac", linux: "Linux" };
+function reach(link) {
+  if (!link) return "";
+  if (link === "off") return "Off, or not shared";
+  if (link === "unknown") return "Not known whether it is on";
+  if (link.startsWith("through ")) return `Connected through ${link.split(" ")[1]}`;
+  return "Connected";
+}
+
+function button(text, doing, work, pc) {
+  const b = document.createElement("button");
+  b.textContent = text; b.className = "small";
+  b.onclick = () => run(b, doing, work, pc);
+  return b;
+}
+async function openScreen(computer) {
+  const view = () => ask({ do: "view", computer });
+  if (navigator.userAgent.includes("Windows")) return view(); // starts the browser itself
+  // Opened at once: after waiting it would count as an unwanted pop-up.
+  const page = window.open("", "_blank");
+  if (!page) throw { code: "POPUP", msg: "" };
+  page.opener = null;
+  page.document.body.textContent = "Opening...";
+  try { page.location.replace((await view()).url); }
+  catch (e) { page.close(); throw e; }
+}
+const see = pc => button("See its screen", "Opening...", () => openScreen(pc), pc);
+
+function entry(name, about, ...parts) {
+  const d = document.createElement("div"), head = document.createElement("div"), b = document.createElement("b"), s = document.createElement("span");
+  d.className = "pc"; head.className = "row"; s.className = "soft";
+  b.textContent = name; s.textContent = about.filter(Boolean).join(" · ");
+  head.append(b, s);
+  d.append(head, ...parts);
+  return d;
+}
+function rowOf(...parts) { const r = document.createElement("div"); r.className = "row"; r.append(...parts); return r; }
+
+function list(s) {
+  // The delay changes all the time; drawing again would move the keyboard focus.
+  const key = JSON.stringify([s.ours.map(c => [c.name, c.os, reach(c.link), c.may, c.ip, c.introduced_by, c.clash]), s.theirs, s.guests]);
+  if (key === drawn) return;
+  drawn = key;
+  const out = [];
+  for (const c of s.ours) {
+    const l = document.createElement("label"), i = document.createElement("input"), t = document.createElement("span");
+    i.type = "checkbox"; i.checked = !!c.may;
+    t.textContent = "May control this computer" + (c.may && c.may !== "everything" ? ` (only: ${c.may})` : "");
+    const from = c.introduced_by ? `introduced by ${c.introduced_by}` : "";
+    i.onchange = async () => {
+      if (i.checked && from && !confirm(`Let ${c.name} control this computer? It was not added here, but ${from}. Only do this if you know it is yours.`)) { i.checked = false; return; }
+      i.disabled = true; say("");
+      try { await ask({ do: "allow", computer: c.name, on: i.checked }); }
+      catch (e) { i.checked = !i.checked; say(why(e, c.name), true); }
+      i.disabled = false;
+    };
+    l.append(i, t);
+    out.push(entry(c.name, [systems[c.os] ?? c.os, reach(c.link), c.ip, from, c.clash && `No private address: it names that of ${c.clash}`], l, rowOf(see(c.name), button("Remove", "Removing...", async () => {
+      if (!confirm(`Take ${c.name} out of your group, on all your computers? To use it again you need a new code.`)) return;
+      const r = await ask({ do: "remove", computer: c.name });
+      const more = (r.twins.length ? ` ${r.twins.join(", ")} went with it: the same computer under another name.` : "")
+        + (r.brought.length ? ` It had introduced ${r.brought.join(", ")}. Remove each one you do not know.` : "");
+      say((r.only_here ? `${c.name} was removed from this computer only. Remove it on your others too.`
+        : r.missed.length ? `${c.name} was removed. Not told yet: ${r.missed.join(", ")}. They will hear it when they are next on.`
+        : `${c.name} was removed.`) + more);
+    }, c.name))));
+  }
+  for (const c of s.theirs) out.push(entry(c.name, [systems[c.os] ?? c.os, "Somebody else's"], rowOf(see(c.name), button("Forget", "", () => ask({ do: "forget", computer: c.name }), c.name))));
+  for (const g of s.guests) out.push(entry(g.name, [`May use this computer: ${g.may}`], rowOf(button("Do not let it in any more", "", () => ask({ do: "turn_away", device: g.id }), g.name))));
+  $("list").replaceChildren(...out);
+  $("list").hidden = !out.length;
+  $("none").hidden = !!out.length;
+}
+
+const share = async () => {
+  say(navigator.userAgent.includes("Windows") ? "Starting. If Windows asks whether llmrc may use the network, choose Allow." : "Starting...");
+  const r = await ask({ do: "share" });
+  say(r.note ? r.note + "." : "");
+};
+$("share").onclick = e => run(e.target, "Starting...", share);
+$("unshare").onclick = e => run(e.target, "Stopping...", () => ask({ do: "stop_sharing" }));
+$("afresh").onclick = e => {
+  if (confirm("Start afresh? This computer forgets all others, and needs a new code for each.")) { ends = 0; run(e.target, "Working...", () => ask({ do: "start_afresh" })); };
+};
+
+function panel(which) {
+  for (const [b, p] of [["getcode", "codepanel"], ["entercode", "enterpanel"]]) {
+    $(p).hidden = b !== which; $(b).setAttribute("aria-expanded", b === which);
+  }
+}
+$("getcode").onclick = async e => {
+  e.target.disabled = true;
+  say("");
+  try {
+    if (!sharing) await share();
+    const c = await ask({ do: "code" });
+    $("code").value = c.code; ends = Date.now() + c.seconds * 1000; code = { key: c.key, heard: false, over: "" };
+    panel("getcode"); tick();
+  } catch (x) { say(why(x, "That computer"), true); }
+  e.target.disabled = false;
+};
+function tick() {
+  const s = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+  $("copy").disabled = !s;
+  if (!s) $("code").value = "";
+  $("left").textContent = s ? `Works once, for ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : code.over || "Too old. Make a new one.";
+}
+setInterval(tick, 1000);
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("code").value); }
+  catch { $("code").select(); return say("Press Ctrl+C to copy the code."); }
+  $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy the code", 2000);
+};
+
+$("entercode").onclick = () => { say(""); panel("entercode"); $("paste").focus(); };
+$("enterpanel").onsubmit = e => {
+  e.preventDefault();
+  const mine = $("enterpanel").elements.whose.value === "mine";
+  run($("connect"), "Connecting, up to half a minute...", async () => {
+    const r = await ask({ do: "add", code: $("paste").value, mine });
+    $("enterpanel").reset(); panel("");
+    say(`Connected to ${r.name}. You can now control it from here.` + (r.other_relay ? " It uses another relay setting than this computer, so the two may lose each other." : ""));
+  });
+};
+</script>
+</html>

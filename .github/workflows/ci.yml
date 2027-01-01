@@ -1,0 +1,100 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # Lets a test install the network helper for real: these are thrown away.
+      LLMRC_TEST_INSTALL: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
+      # Building everything we depend on takes ten minutes on Windows.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy nasm nftables xvfb openbox xterm x11-xserver-utils
+      - run: cargo fmt --check
+      - if: runner.os == 'Windows'
+        run: |
+          foreach ($dll in Get-ChildItem -Recurse vendor/wintun -Filter *.dll) {
+            $s = Get-AuthenticodeSignature $dll.FullName
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike '*WireGuard LLC*') {
+              throw "$($dll.FullName): $($s.Status) $($s.SignerCertificate.Subject)"
+            }
+          }
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - id: compiled
+        run: cargo test --locked --no-run
+      - if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          Xvfb :77 -screen 0 1920x1080x24 &
+          sleep 2
+          export DISPLAY=:77
+          openbox &
+          cargo test --locked --no-fail-fast -- --include-ignored
+      - if: runner.os != 'Linux'
+        timeout-minutes: 15
+        run: cargo test --locked --no-fail-fast -- --include-ignored
+      # Also after a failed test: it is a check of its own.
+      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.compiled.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          iscc /Qp /DVersion=0.0.1 "/DFrom=$PWD\target\debug" installer\llmrc.iss
+          if ($LASTEXITCODE) { exit 1 }
+          ./tests/installer.ps1 target/installer/llmrc-setup.exe "$env:RUNNER_TEMP/pictures"
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-pictures
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
+      # Also after a failed test, so that the next try is quick. Only once
+      # everything is built, as a saved copy is never replaced.
+      - if: ${{ !cancelled() && steps.compiled.outcome == 'success' && steps.built.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.built.outputs.cache-primary-key }}
+
+  # Known security holes in what we depend on, and secrets committed by mistake.
+  scan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: |
+          get() { curl -fsSL --retry 3 -o "$2" "$1" && echo "$3  $2" | sha256sum -c && tar xzf "$2" -C "$RUNNER_TEMP"; }
+          cd "$RUNNER_TEMP"
+          get https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-musl-v0.23.0.tgz audit.tgz 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+          get https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz leaks.tgz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      - run: |
+          "$RUNNER_TEMP"/cargo-audit-*/cargo-audit audit
+          (cd vendor/wintun && sha256sum -c SHA256SUMS)
+          "$RUNNER_TEMP"/gitleaks git . --no-banner --redact
