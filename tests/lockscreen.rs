@@ -443,10 +443,10 @@ impl Undo {
 impl Drop for Undo {
     fn drop(&mut self) {
         let _ = Command::new(BIN).args(["lockscreen", "off"]).status();
-        let _ = powershell(r"Get-Process consent -ErrorAction SilentlyContinue | Stop-Process -Force
+        let _ = powershell(r#"Get-Process consent -ErrorAction SilentlyContinue | Stop-Process -Force
             Get-ScheduledTask llmrctest-back -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false
-            quser llmrcasker 2>$null | Select-Object -Skip 1 | ForEach-Object { if ($_ -match '\s(\d+)\s') { logoff $Matches[1] } }
-            Get-LocalUser llmrcasker -ErrorAction SilentlyContinue | Remove-LocalUser").status();
+            cmd /c "quser llmrcasker 2>nul" | Select-Object -Skip 1 | ForEach-Object { if ($_ -match '\s(\d+)\s') { logoff $Matches[1] } }
+            Get-LocalUser llmrcasker -ErrorAction SilentlyContinue | Remove-LocalUser"#).status();
         match powershell(&self.0).status() {
             Ok(s) if s.success() => {}
             e => eprintln!("the settings are not back: {e:?}. By hand: {}", self.0),
@@ -869,5 +869,10 @@ fn a_locked_computer() {
     let before = undo.0.clone();
     drop(undo);
     assert_eq!(Undo::new().0, before, "the settings are not back");
+    let left = ps(
+        "@(Get-LocalUser | Where-Object Name -eq 'llmrcasker').Count",
+        "",
+    );
+    assert_eq!(left.trim(), "0", "the other user is not removed");
     assert!(wrong.0.is_empty(), "{:#?}", wrong.0);
 }

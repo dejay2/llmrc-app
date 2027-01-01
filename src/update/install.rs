@@ -121,7 +121,7 @@ async fn start_copy(
     child.kill()?;
     child.wait()?;
     Err(fail(
-        "NOT_STARTED",
+        "UPDATE_NOT_STARTED",
         "the update did not start within a minute, so nothing was changed",
     ))
 }
