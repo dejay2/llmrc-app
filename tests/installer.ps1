@@ -98,6 +98,16 @@ function Press-Update($version) {
   if ($said -and -not $said.error) { throw 'the update ended, and llmrc is still there' }
   if ($said) { "$($said.error.code): $($said.error.msg)" }
 }
+# What starts at login, if llmrc does. Windows makes that list for the first entry.
+function AtLogin { (Get-ItemProperty $run -ErrorAction Ignore).llmrc }
+# Lets the update end before it asks llmrc for its version: Windows cannot replace
+# a program that runs, so asking all the time can stop the installer.
+function Updated($what) {
+  Check "$what has begun" { (Get-Process updater -ErrorAction Ignore) -or (Version) -eq '99.0.0' } 30
+  Get-Process updater -ErrorAction Ignore | Wait-Process -Timeout 120
+  if ((Version) -ne '99.0.0') { throw "not so: $what. $(Get-Content "$mine\update.json" -Raw)" }
+  Write-Host "ok: $what has worked"
+}
 function Version { try { (& "$app\llmrc.exe" --version) -replace '^llmrc ' } catch { } }
 function Programs { (Get-FileHash "$app\llmrc.exe", "$app\llmrc-window.exe").Hash -join ' ' }
 
@@ -106,7 +116,7 @@ Install
 Check 'the programs are there' { (Test-Path "$app\llmrc.exe") -and (Test-Path "$app\llmrc-window.exe") }
 Check 'it is in the Start menu' { Test-Path $menu }
 Check 'terminals find it' { (Get-ItemProperty HKCU:\Environment).Path -like "*$app*" }
-Check 'nothing is shared yet' { -not (Running 'host') -and -not (Get-ItemProperty $run).llmrc }
+Check 'nothing is shared yet' { -not (Running 'host') -and -not (AtLogin) }
 
 Start-Process $menu
 Check 'the window opens' { (Running 'window --alone') -and (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -like '*--app=http://127.0.0.1*') }
@@ -114,7 +124,7 @@ Start-Sleep 6 # for the page to draw
 Picture 'window'
 
 Click '{"id":1,"do":"share"}' | Out-Null
-Check 'it is shared, and will be at the next login' { (Running 'host --service') -and (Get-ItemProperty $run).llmrc }
+Check 'it is shared, and will be at the next login' { (Running 'host --service') -and (AtLogin) }
 $code = (Click '{"id":1,"do":"code"}').code
 if ($code -notlike 'llmrc-*') { throw "no code: $code" }
 Start-Sleep 4
@@ -202,13 +212,13 @@ Check 'a computer shared by hand is not cut off' { (Programs) -eq $old -and -not
 Stop-Process $byHand
 $byHand.WaitForExit()
 Click '{"id":1,"do":"share"}' | Out-Null
-Check 'it is shared as before that' { (Running 'host --service') -and (Get-ItemProperty $run).llmrc }
+Check 'it is shared as before that' { (Running 'host --service') -and (AtLogin) }
 
 Remove-Item "$mine\updates\llmrc-setup.exe"
 $why = Press-Update '99.0.0'
 if ($why) { throw "the update failed: $why" }
-Check 'the newer version is there' { (Version) -eq '99.0.0' } 120
-Check 'it is shared as before' { (Running 'host --service') -and (Get-ItemProperty $run).llmrc } 60
+Updated 'the update'
+Check 'it is shared as before' { (Running 'host --service') -and (AtLogin) } 60
 Check 'the window comes back' { (Running 'window --alone') -and (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -like '*--app=http://127.0.0.1*') } 60
 Check 'its keys are the same' { ((Get-FileHash "$mine\host.key", "$mine\device.key").Hash -join ' ') -eq $keys }
 Check 'it still knows the other computer' { (& "$app\llmrc.exe" exec $other hostname) -eq (hostname) }
@@ -228,7 +238,7 @@ Check 'this computer has the update for others' { (Get-FileHash "$mine\updates\l
 & "$app\llmrc.exe" allow $other | Write-Host
 $me = ([regex]::Match((Other), 'your other computers:\s+(\S+)')).Groups[1].Value
 Other exec $me --patience 0 "& '$app\llmrc.exe' update" | Write-Host
-Check 'an update started from elsewhere finishes' { (Version) -eq '99.0.0' } 120
+Updated 'an update started from elsewhere'
 Check 'and this computer is shared again' { Running 'host --service' } 60
 Check 'the other computer gets back in' { (Other exec $me hostname).Trim() -eq (hostname) } 60
 Check 'the update has ended' { -not (Get-Process updater -ErrorAction Ignore) } 60
@@ -236,7 +246,7 @@ Stop-Process $host2
 Install
 
 Click '{"id":1,"do":"stop_sharing"}' | Out-Null
-Check 'sharing stops' { -not (Running 'host') -and -not (Get-ItemProperty $run).llmrc }
+Check 'sharing stops' { -not (Running 'host') -and -not (AtLogin) }
 Install ''
 Check 'without that task, terminals no longer find it' { (Get-ItemProperty HKCU:\Environment).Path -notlike "*$app*" }
 Check 'the update does not share what was not shared' { -not (Running 'host') }
@@ -267,7 +277,7 @@ if (-not $p.WaitForExit(90000)) { throw 'removing hangs' }
 Check 'nothing runs any more' { -not (Running '') }
 Check 'the programs are gone' { -not (Test-Path $app) }
 Check 'the lock screen helper is gone' { -not (Test-Path $helper) -and -not (Get-ScheduledTask llmrc-lockscreen -ErrorAction SilentlyContinue) }
-Check 'nothing starts at login' { -not (Get-ItemProperty $run).llmrc }
+Check 'nothing starts at login' { -not (AtLogin) }
 Check 'it is not in the Start menu' { -not (Test-Path $menu) }
 $after = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $want = @($before.TrimEnd(';'), 'C:\after' | Where-Object { $_ }) -join ';'
