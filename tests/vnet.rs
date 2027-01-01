@@ -617,7 +617,7 @@ fn fake_is_not_believed(rt: &tokio::runtime::Runtime) {
     let e = refused(r);
     assert!(e.contains("pretending"), "{e}");
     let said = String::from_utf8_lossy(&on.stderr);
-    assert!(said.contains("another program"), "{said}");
+    assert!(said.contains("another program"), "{on:?}");
     assert!(off.status.success(), "{off:?}");
     assert!(!vnet::PART.is_on());
 }

@@ -59,7 +59,7 @@ fn who_has(name: &str) -> Has {
 /// Waits until the helper that was just started listens. Only for an
 /// administrator.
 pub fn started(name: &str, part: &Part) -> Result<()> {
-    let (stranger, in_use) = (Cell::new(false), Cell::new(0));
+    let (stranger, in_use, row) = (Cell::new(false), Cell::new(false), Cell::new(0));
     let done = wait(|| match who_has(name) {
         Has::Us => true,
         Has::Nobody => false,
@@ -68,13 +68,15 @@ pub fn started(name: &str, part: &Part) -> Result<()> {
             true
         }
         // Somebody was quicker than we are. Our helper ends at once if the name
-        // is not free, so after three seconds it is ours.
+        // is not free, and is then started again each minute. So it is ours once
+        // the helper has run for three seconds without a break.
         Has::Unknown => {
-            in_use.set(in_use.get() + 1);
-            in_use.get() > 30 && part.runs()
+            in_use.set(true);
+            row.set(if part.runs() { row.get() + 1 } else { 0 });
+            row.get() > 30
         }
     });
-    if stranger.get() || done.is_err() && in_use.get() > 0 {
+    if stranger.get() || done.is_err() && in_use.get() {
         bail!(
             "another program on this computer has taken the name that {} needs. Restart the computer and try again. If it happens again, look for a program that does not belong there",
             part.what
