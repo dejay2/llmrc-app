@@ -144,6 +144,9 @@ begin
     AddToPath()
   else
     RemoveFromPath();
+  { So that the other computers can get this version from here. Only one with the
+    owner's seal is kept, and nobody needs to hear of another. }
+  Llmrc('keep ' + AddQuotes(ExpandConstant('{srcexe}')), Code);
   if not WasShared then
     exit;
   WasShared := False;
@@ -168,5 +171,5 @@ begin
     exit;
   RemoveFromPath();
   if not (Llmrc('remove', Code) and (Code = 0)) then
-    SuppressibleMsgBox('A part of llmrc could not be switched off, so something may be left behind. If you had its private network on, install llmrc again, uninstall it once more, and choose Yes when Windows asks for permission.', mbError, MB_OK, IDOK);
+    SuppressibleMsgBox('A part of llmrc could not be switched off, so something may be left behind. If you had its private network on, or let it work while this PC is locked, install llmrc again, uninstall it once more, and choose Yes when Windows asks for permission.', mbError, MB_OK, IDOK);
 end;

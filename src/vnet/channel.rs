@@ -129,6 +129,7 @@ mod imp {
     use tokio::net::{UnixListener, UnixStream};
 
     use super::super::system;
+    use crate::admin::wait;
 
     pub type Client = UnixStream;
 
@@ -145,8 +146,9 @@ mod imp {
         folder().join("network.sock")
     }
 
-    pub fn listening() -> bool {
-        path().exists()
+    /// Waits until the helper that was just started listens.
+    pub fn started() -> Result<()> {
+        wait(|| path().exists()).context("the network helper does not start")
     }
 
     /// Only this user can connect. The folder belongs to root, so nobody else
@@ -189,125 +191,44 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::{
-        ffi::c_void,
-        io,
-        os::windows::{
-            fs::OpenOptionsExt,
-            io::{AsRawHandle, IntoRawHandle},
-        },
-        ptr::null_mut,
-    };
+    use std::{ffi::c_void, io, os::windows::io::IntoRawHandle};
 
     use anyhow::{Context, Result};
     use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
-    use windows_sys::Win32::{
-        Foundation::{ERROR_FILE_NOT_FOUND, LocalFree},
-        Security::{
-            Authorization::{
-                ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-                SDDL_REVISION_1, SE_KERNEL_OBJECT,
-            },
-            IsWellKnownSid, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
-            WinBuiltinAdministratorsSid, WinLocalSystemSid,
-        },
-        Storage::FileSystem::{FILE_FLAG_OVERLAPPED, SECURITY_IDENTIFICATION},
-        System::Pipes::WaitNamedPipeW,
-    };
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
 
-    use super::super::system::wide;
+    use super::super::PART;
+    use crate::admin::pipe;
 
     pub type Client = NamedPipeClient;
 
     const NAME: &str = r"\\.\pipe\llmrc-network";
-    /// Reading and writing, but not adding a second pipe with this name: the
-    /// usual "write" would include that.
-    const ACCESS: u32 = 0x0012_019b;
 
-    pub fn listening() -> bool {
-        let name = wide(NAME);
-        // SAFETY: a zero-terminated name that lives through the call.
-        let free = unsafe { WaitNamedPipeW(name.as_ptr(), 1) } != 0;
-        // Any other error means that it is there, but in use or not for us.
-        free || io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32)
+    /// Waits until the helper that was just started listens.
+    pub fn started() -> Result<()> {
+        pipe::started(NAME, &PART)
     }
 
     /// Only this user, on this computer, can connect. One pipe serves everybody
     /// in turn and is never closed, so nobody else can take the name.
     pub fn listen(user: &str) -> Result<NamedPipeServer> {
-        // Owned by the administrators, which is how the other side knows us.
-        // Nobody over the network, everything for the system.
-        let rules = format!("O:BAD:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;{ACCESS:#x};;;{user})");
-        let mut sd = null_mut();
-        // SAFETY: the text is zero-terminated. Windows allocates `sd`, which is
-        // freed below, after its last use.
-        unsafe {
-            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                wide(&rules).as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                null_mut(),
-            ) == 0
-            {
-                return Err(io::Error::last_os_error()).context("cannot limit who may connect");
-            }
-            let mut attrs = SECURITY_ATTRIBUTES {
-                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd,
-                bInheritHandle: 0,
+        pipe::only_for(user, |rules| {
+            // SAFETY: `rules` points to complete rules, which live through this.
+            let pipe = unsafe {
+                ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .max_instances(1)
+                    .create_with_security_attributes_raw(NAME, (&raw mut *rules).cast::<c_void>())
             };
-            let pipe = ServerOptions::new()
-                .first_pipe_instance(true)
-                .reject_remote_clients(true)
-                .max_instances(1)
-                .create_with_security_attributes_raw(NAME, (&raw mut attrs).cast::<c_void>());
-            LocalFree(sd);
             pipe.context("cannot listen for llmrc; is another helper running?")
-        }
+        })?
     }
 
     pub async fn connect() -> io::Result<Client> {
-        let f = std::fs::OpenOptions::new()
-            .access_mode(ACCESS)
-            .share_mode(0)
-            // The other side may learn who we are, not act as us.
-            .security_qos_flags(SECURITY_IDENTIFICATION)
-            .custom_flags(FILE_FLAG_OVERLAPPED)
-            .open(NAME)?;
-        if !made_by_system(&f)? {
-            return Err(io::Error::other(
-                "another program is pretending to be the llmrc network helper",
-            ));
-        }
+        let f = pipe::open(NAME, FILE_FLAG_OVERLAPPED)?;
         // SAFETY: a pipe opened for overlapped use, handed over whole.
         unsafe { NamedPipeClient::from_raw_handle(f.into_raw_handle()) }
-    }
-
-    /// Only an administrator can create a pipe that belongs to one of these.
-    fn made_by_system(f: &std::fs::File) -> io::Result<bool> {
-        let (mut owner, mut sd) = (null_mut(), null_mut());
-        // SAFETY: the handle is open. `owner` points into `sd`, which is freed
-        // after its last use.
-        unsafe {
-            let e = GetSecurityInfo(
-                f.as_raw_handle(),
-                SE_KERNEL_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                &mut owner,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut sd,
-            );
-            if e != 0 {
-                return Err(io::Error::from_raw_os_error(e as i32));
-            }
-            let ok = !owner.is_null()
-                && (IsWellKnownSid(owner, WinLocalSystemSid) != 0
-                    || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0);
-            LocalFree(sd);
-            Ok(ok)
-        }
     }
 }
 

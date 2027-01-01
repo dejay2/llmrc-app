@@ -2,7 +2,10 @@
 //! the viewer has received, so the delay stays short on a slow link.
 
 use std::{
-    sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
@@ -18,7 +21,7 @@ use openh264::{
 };
 use tokio::sync::mpsc;
 
-use super::{Frame, platform::Screen};
+use super::{Frame, PATIENCE, Patience, platform::Screen};
 
 /// Shared between the sending thread and the viewer's messages.
 #[derive(Default)]
@@ -27,6 +30,8 @@ pub struct Flow {
     pub want_key: AtomicBool,
     pub stop: AtomicBool,
     pub rtt_ms: AtomicU32,
+    /// What the viewer should be told about the picture.
+    pub note: Mutex<Option<String>>,
 }
 
 const MIN_RATE: u32 = 300_000;
@@ -92,8 +97,25 @@ fn fit(f: Frame, max_width: u32) -> Frame {
 /// 'v', number, is-keyframe, width, height, video data.
 pub fn stream(max_width: u32, fps: u32, flow: &Flow, tx: &mpsc::Sender<Vec<u8>>) -> Result<()> {
     let mut screen = Screen::open()?;
+    let mut patience = Patience {
+        soon: PATIENCE,
+        let_go: PATIENCE * 5,
+    };
+    let mut note = None;
     let look = || {
-        let mut frame = screen.capture()?;
+        // Nothing new is sent meanwhile, so the viewer keeps the last picture.
+        let wanted = || !flow.stop.load(Relaxed);
+        let mut frame = super::look(&mut screen, patience, &wanted)?;
+        // Signing in can take a while, and they have a picture to look at.
+        patience = Patience {
+            soon: PATIENCE * 5,
+            let_go: Duration::MAX,
+        };
+        let now = screen.note();
+        if now != note {
+            note.clone_from(&now);
+            *flow.note.lock().unwrap() = now;
+        }
         screen.draw_pointer(&mut frame)?;
         Ok(fit(frame, max_width))
     };

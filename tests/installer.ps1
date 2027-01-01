@@ -1,15 +1,18 @@
 # Installs llmrc as a person would, uses it, updates it and removes it, for the
 # real user of a throwaway computer. Never run this on your own.
-#   pwsh tests/installer.ps1 <llmrc-setup.exe> <folder for pictures>
-param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Pictures)
+#   pwsh tests/installer.ps1 <llmrc-setup.exe> <folder for pictures> <folder>
+# That last folder has, from .github/workflows/ci.yml, llmrc.exe of the same version,
+# newer.exe, a sealed installer of version 99.0.0, and broken.exe, a sealed program
+# that fails.
+param([Parameter(Mandatory)] $Setup, [Parameter(Mandatory)] $Pictures, [Parameter(Mandatory)] $Updates)
 $ErrorActionPreference = 'Stop'
 $app = "$env:LOCALAPPDATA\Programs\llmrc"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\llmrc.lnk"
 New-Item -ItemType Directory -Force $Pictures | Out-Null
 
-function Check($what, [scriptblock] $is) {
-  $end = (Get-Date).AddSeconds(25)
+function Check($what, [scriptblock] $is, $seconds = 25) {
+  $end = (Get-Date).AddSeconds($seconds)
   while (-not (& $is)) {
     if ((Get-Date) -gt $end) { throw "not so: $what" }
     Start-Sleep -Milliseconds 300
@@ -32,27 +35,71 @@ function Picture($name) {
   $p.Save("$Pictures\$name.png")
 }
 # What the page in the window does when a button is clicked.
-function Click($ask) {
+function Open-Page {
   $start = [Diagnostics.ProcessStartInfo]::new("$app\llmrc.exe", 'window --no-open')
   $start.RedirectStandardOutput = $true
   $w = [Diagnostics.Process]::Start($start)
   $at, $token = ($w.StandardOutput.ReadLine() -replace '^llmrc window: http://') -split '/#'
   $ws = [Net.WebSockets.ClientWebSocket]::new()
   $ws.Options.SetRequestHeader('Origin', "http://$at")
-  $limit = [Threading.CancellationTokenSource]::new(40000).Token
-  $ws.ConnectAsync("ws://$at/ws", $limit).Wait()
-  foreach ($text in $token, $ask) {
-    $ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($text)), 'Text', $true, $limit).Wait()
-  }
+  $page = @{ ws = $ws; limit = [Threading.CancellationTokenSource]::new(180000).Token }
+  $ws.ConnectAsync("ws://$at/ws", $page.limit).Wait()
+  Send $page $token
+  $page
+}
+function Send($page, $text) {
+  $page.ws.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($text)), 'Text', $true, $page.limit).Wait()
+}
+# The next thing the page hears, or nothing if llmrc has ended.
+function Hear($page) {
   $buf = [byte[]]::new(65536)
+  $all = [IO.MemoryStream]::new()
+  try {
+    do {
+      # Not `.Result`: PowerShell hides an error from a property, and this never ends.
+      $r = $page.ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $page.limit).GetAwaiter().GetResult()
+      $all.Write($buf, 0, $r.Count)
+    } until ($r.EndOfMessage)
+  } catch {
+    if ($page.limit.IsCancellationRequested) { throw 'the page waits for ever' }
+    return
+  }
+  if ($r.MessageType -ne 'Close') { [Text.Encoding]::UTF8.GetString($all.ToArray()) | ConvertFrom-Json }
+}
+function Click($ask) {
+  $page = Open-Page
+  Send $page $ask
   do {
-    $n = $ws.ReceiveAsync([ArraySegment[byte]]::new($buf), $limit).Result.Count
-    $said = [Text.Encoding]::UTF8.GetString($buf, 0, $n) | ConvertFrom-Json
+    $said = Hear $page
+    if (-not $said) { throw 'llmrc ended instead of answering' }
   } until ($said.id -eq 1)
-  $ws.Dispose()
+  $page.ws.Dispose()
   if ($said.error) { throw "$($said.error.code): $($said.error.msg)" }
   $said.ok
 }
+# Waits for the Update button and presses it. Gives what went wrong, or nothing
+# once llmrc has ended to be replaced. $shown is what the page then knows.
+function Press-Update($version) {
+  $page = Open-Page
+  do {
+    $said = Hear $page
+    if (-not $said) { throw 'llmrc ended before anything was pressed' }
+    if ($said.update) { $script:shown = $said.update }
+  } until ($said.update.newer -eq $version -and -not $said.update.doing)
+  Send $page "{""id"":1,""do"":""update"",""version"":""$version""}"
+  Write-Host "pressed: Update to $version"
+  do {
+    $said = Hear $page
+    if ($said.update) { $script:shown = $said.update }
+  } while ($said -and $said.id -ne 1)
+  # That answer may come before the last news.
+  if ($said) { while ($shown.doing) { $script:shown = ($update = (Hear $page).update) ? $update : $shown } }
+  $page.ws.Dispose()
+  if ($said -and -not $said.error) { throw 'the update ended, and llmrc is still there' }
+  if ($said) { "$($said.error.code): $($said.error.msg)" }
+}
+function Version { try { (& "$app\llmrc.exe" --version) -replace '^llmrc ' } catch { } }
+function Programs { (Get-FileHash "$app\llmrc.exe", "$app\llmrc-window.exe").Hash -join ' ' }
 
 $before = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 Install
@@ -78,6 +125,116 @@ Install
 Check 'the update shares it again' { (Running 'host --service') -and (Running 'host --service').ProcessId -ne $old }
 Check 'the update closed the old window' { -not (Running 'window --alone') }
 
+# ---- updates ----
+# Another computer of the same person, here on the same one. It has the newer version.
+$mine = "$env:LOCALAPPDATA\llmrc"
+$theirs = "$env:TEMP\llmrc-other"
+function Other {
+  $env:LLMRC_HOME = $theirs
+  try { & "$Updates\llmrc.exe" @args 2>&1 | Out-String } finally { $env:LLMRC_HOME = $null }
+}
+$first = Version
+$env:LLMRC_HOME = $theirs
+$host2 = Start-Process "$Updates\llmrc.exe" -ArgumentList 'host', '--service' -WindowStyle Hidden -PassThru
+$env:LLMRC_HOME = $null
+Check 'the other computer is shared' { Test-Path "$theirs\port.json" }
+$code = [regex]::Match((Other pair), 'llmrc-[a-z2-7]{50,}').Value
+$other = (Click "{""id"":1,""do"":""add"",""code"":""$code"",""mine"":true}").name
+$keys = (Get-FileHash "$mine\host.key", "$mine\device.key").Hash -join ' '
+$old = Programs
+
+# One with a single wrong byte, as from a bad or broken computer.
+Other update offer "$Updates\newer.exe" | Write-Host
+$bad = [IO.File]::ReadAllBytes("$Updates\newer.exe")
+$bad[[int]($bad.Length / 2)] = $bad[[int]($bad.Length / 2)] -bxor 1
+[IO.File]::WriteAllBytes("$theirs\updates\llmrc-setup.exe", $bad)
+$why = Press-Update '99.0.0'
+if ($why -notlike 'NOT_GENUINE*') { throw "a changed update was not refused: $why" }
+Check 'a changed update changes nothing' { (Programs) -eq $old -and (Running 'host --service') -and -not (Test-Path "$mine\updates\llmrc-setup.exe") }
+if ($shown.newer -or $shown.knows -contains $other -or $shown.bad -notcontains $other) { throw "the window still believes it: $($shown | ConvertTo-Json -Depth 5)" }
+$said = & "$app\llmrc.exe" update 2>&1 | Out-String
+if ($LASTEXITCODE -ne 1 -or $said -notlike '*error: NOT_GENUINE*' -or $said -like '*Up to date*') { throw "llmrc update ended with $LASTEXITCODE and said: $said" }
+Write-Host 'ok: a changed update is never a success'
+# A lower one that is genuine is offered then, but not installed in its place.
+Copy-Item "$Updates\broken.exe" "$mine\updates\llmrc-setup.exe"
+$why = Press-Update '99.0.0'
+if ($why -notlike 'NOT_GENUINE*' -or $why -notlike '*still update to 98.0.0' -or $shown.newer -ne '98.0.0') { throw "the next best is not offered: $why $($shown | ConvertTo-Json -Depth 5)" }
+Check 'the next best is offered and not installed' { (Programs) -eq $old -and (Get-FileHash "$mine\updates\llmrc-setup.exe").Hash -eq (Get-FileHash "$Updates\broken.exe").Hash }
+Remove-Item "$mine\updates\llmrc-setup.exe"
+
+# One that is genuine, but does not work.
+Remove-Item "$theirs\updates" -Recurse
+Other update offer "$Updates\broken.exe" | Write-Host
+$why = Press-Update '98.0.0'
+if ($why -notlike 'UPDATE_FAILED*code*') { throw "nothing was said about a broken update: $why" }
+Check 'a broken update changes nothing' { (Programs) -eq $old -and (Running 'host --service') }
+
+# One that fails halfway, when the first programs were replaced already.
+Other update offer "$Updates\newer.exe" | Write-Host
+Remove-Item "$app\licences\wintun.txt"
+New-Item -ItemType Directory "$app\licences\wintun.txt\in the way" -Force | Out-Null
+$why = Press-Update '99.0.0'
+Check 'after a failure halfway the old version is back' { (Programs) -eq $old } 120
+Check 'and shared again' { Running 'host --service' } 60
+Check 'and its window opens' { Running 'window --alone' } 60
+$page = Open-Page
+do { $said = Hear $page } until ($said.update)
+$page.ws.Dispose()
+if (-not $said.update.last.error) { throw "the window does not say that it failed: $($said | ConvertTo-Json -Depth 5)" }
+Write-Host "ok: it says: $($said.update.last.error)"
+Start-Sleep 6
+Picture 'failed'
+Remove-Item "$app\licences\wintun.txt" -Recurse
+
+# And now it works. By now it is on this computer already, so first forget it.
+Check 'nothing installs any more' { -not (Get-Process updater -ErrorAction Ignore) }
+
+# Not if that would cut off whoever asked for it from elsewhere.
+Click '{"id":1,"do":"stop_sharing"}' | Out-Null
+$byHand = Start-Process "$app\llmrc.exe" -ArgumentList 'host' -WindowStyle Hidden -PassThru
+Check 'it is shared by hand' { Running 'host' }
+Start-Sleep 3
+$why = Press-Update '99.0.0'
+if ($why -notlike 'SHARED_BY_HAND*') { throw "it would be cut off: $why" }
+$said = & "$app\llmrc.exe" update 2>&1 | Out-String
+if ($LASTEXITCODE -ne 1 -or $said -notlike '*error: SHARED_BY_HAND*') { throw "llmrc update ended with $LASTEXITCODE and said: $said" }
+Check 'a computer shared by hand is not cut off' { (Programs) -eq $old -and -not $byHand.HasExited }
+Stop-Process $byHand
+$byHand.WaitForExit()
+Click '{"id":1,"do":"share"}' | Out-Null
+Check 'it is shared as before that' { (Running 'host --service') -and (Get-ItemProperty $run).llmrc }
+
+Remove-Item "$mine\updates\llmrc-setup.exe"
+$why = Press-Update '99.0.0'
+if ($why) { throw "the update failed: $why" }
+Check 'the newer version is there' { (Version) -eq '99.0.0' } 120
+Check 'it is shared as before' { (Running 'host --service') -and (Get-ItemProperty $run).llmrc } 60
+Check 'the window comes back' { (Running 'window --alone') -and (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -like '*--app=http://127.0.0.1*') } 60
+Check 'its keys are the same' { ((Get-FileHash "$mine\host.key", "$mine\device.key").Hash -join ' ') -eq $keys }
+Check 'it still knows the other computer' { (& "$app\llmrc.exe" exec $other hostname) -eq (hostname) }
+Check 'terminals still find it' { (Get-ItemProperty HKCU:\Environment).Path -like "*$app*" }
+$page = Open-Page
+do { $said = Hear $page } until ($said.update)
+$page.ws.Dispose()
+if ($said.update.last.version -ne '99.0.0' -or $said.update.last.error) { throw 'the window does not say that it worked' }
+Start-Sleep 6
+Picture 'updated'
+
+# Started from another computer, which looks after what it runs here: that ends
+# with llmrc, and the update must not. The installer kept a copy of itself.
+Install
+Check 'the old version is back by hand' { (Version) -eq $first -and (Running 'host --service') }
+Check 'this computer has the update for others' { (Get-FileHash "$mine\updates\llmrc-setup.exe").Hash -eq (Get-FileHash "$Updates\newer.exe").Hash }
+& "$app\llmrc.exe" allow $other | Write-Host
+$me = ([regex]::Match((Other), 'your other computers:\s+(\S+)')).Groups[1].Value
+Other exec $me --patience 0 "& '$app\llmrc.exe' update" | Write-Host
+Check 'an update started from elsewhere finishes' { (Version) -eq '99.0.0' } 120
+Check 'and this computer is shared again' { Running 'host --service' } 60
+Check 'the other computer gets back in' { (Other exec $me hostname).Trim() -eq (hostname) } 60
+Check 'the update has ended' { -not (Get-Process updater -ErrorAction Ignore) } 60
+Stop-Process $host2
+Install
+
 Click '{"id":1,"do":"stop_sharing"}' | Out-Null
 Check 'sharing stops' { -not (Running 'host') -and -not (Get-ItemProperty $run).llmrc }
 Install ''
@@ -99,14 +256,22 @@ $path = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmen
 Set-ItemProperty HKCU:\Environment Path "$path;C:\after" -Type ExpandString
 Click '{"id":1,"do":"share"}' | Out-Null
 Check 'it is shared again' { Running 'host --service' }
+# With administrator rights, which this has, Windows asks nothing.
+$helper = "$env:ProgramFiles\llmrc-lockscreen"
+Click '{"id":1,"do":"lockscreen","on":true}' | Out-Null
+Check 'it also works while locked' { (Get-ScheduledTask llmrc-lockscreen).State -eq 'Running' -and (Test-Path "$helper\llmrc.exe") }
+Install
+Check 'an update leaves that on' { (Get-ScheduledTask llmrc-lockscreen).State -eq 'Running' }
 $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
 if (-not $p.WaitForExit(90000)) { throw 'removing hangs' }
 Check 'nothing runs any more' { -not (Running '') }
 Check 'the programs are gone' { -not (Test-Path $app) }
+Check 'the lock screen helper is gone' { -not (Test-Path $helper) -and -not (Get-ScheduledTask llmrc-lockscreen -ErrorAction SilentlyContinue) }
 Check 'nothing starts at login' { -not (Get-ItemProperty $run).llmrc }
 Check 'it is not in the Start menu' { -not (Test-Path $menu) }
 $after = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $want = @($before.TrimEnd(';'), 'C:\after' | Where-Object { $_ }) -join ';'
 if ($after -ne $want) { throw "Path should be '$want' and is '$after'" }
+Check 'no update is left behind' { -not (Test-Path "$mine\updates") }
 Check 'its keys are kept' { Test-Path "$env:LOCALAPPDATA\llmrc\host.key" }
 Write-Host 'ok: everything'

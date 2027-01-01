@@ -14,6 +14,9 @@ use std::{
 };
 
 // The program is not a library, so this takes the module itself.
+#[allow(dead_code)]
+#[path = "../src/admin/mod.rs"]
+mod admin;
 #[allow(dead_code, unused_imports)]
 #[path = "../src/vnet/mod.rs"]
 mod vnet;
@@ -604,12 +607,19 @@ fn fake_is_not_believed(rt: &tokio::runtime::Runtime) {
     let mut ready = [0; 5];
     let said = fake.stdout.take().unwrap().read_exact(&mut ready);
     let r = rt.block_on(vnet::open(ME));
+    // Nor does `on` take it for the helper.
+    let on = Command::new(BIN).args(["network", "on"]).output().unwrap();
+    let off = Command::new(BIN).args(["network", "off"]).output().unwrap();
     fake.kill().unwrap();
     fake.wait().unwrap();
     said.expect("the fake one starts");
     assert_eq!(&ready, b"ready");
     let e = refused(r);
     assert!(e.contains("pretending"), "{e}");
+    let said = String::from_utf8_lossy(&on.stderr);
+    assert!(said.contains("another program"), "{said}");
+    assert!(off.status.success(), "{off:?}");
+    assert!(!vnet::PART.is_on());
 }
 
 /// The whole way: installs the helper as the owner would, uses it, and removes
@@ -639,7 +649,7 @@ fn installed() {
         said
     };
     let rt = runtime();
-    assert!(!vnet::is_on(), "it is already on here");
+    assert!(!vnet::PART.is_on(), "it is already on here");
     assert!(rt.block_on(vnet::open(ME)).unwrap().is_none());
     assert!(network("off").contains("was not on"));
 
@@ -648,7 +658,7 @@ fn installed() {
 
     let _off = Off;
     network("on");
-    assert!(vnet::is_on());
+    assert!(vnet::PART.is_on());
     let said = as_somebody_else();
     assert!(said.contains("for another user"), "{said}");
     rt.block_on(use_it());
@@ -667,7 +677,7 @@ fn installed() {
     rt.block_on(lose_it(|| {
         network("off");
     }));
-    assert!(!vnet::is_on());
+    assert!(!vnet::PART.is_on());
     assert!(rt.block_on(vnet::open(ME)).unwrap().is_none());
     assert!(network("off").contains("was not on"));
 }

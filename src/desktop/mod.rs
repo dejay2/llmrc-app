@@ -7,8 +7,12 @@ mod linux;
 use linux as platform;
 #[cfg(not(target_os = "linux"))]
 mod native;
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use native as platform;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
 
 pub mod video;
 
@@ -83,7 +87,13 @@ named_keys! {
 pub fn parse_key(s: &str) -> Result<Key> {
     let mut chars = s.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
-        return Ok(Key::Char(c));
+        match c {
+            '\n' | '\r' => return Ok(Key::Named(Named::Enter)),
+            '\t' => return Ok(Key::Named(Named::Tab)),
+            // No keyboard has these.
+            c if c.is_control() => {}
+            c => return Ok(Key::Char(c)),
+        }
     }
     let low = s.to_lowercase();
     if let Some(n) = named(&low) {
@@ -94,12 +104,11 @@ pub fn parse_key(s: &str) -> Result<Key> {
     {
         return Ok(Key::Named(Named::F(n)));
     }
+    // Does not repeat it: this ends up in the activity log, and it may be a
+    // password that was meant for somewhere else.
     Err(fail(
         "BAD_KEY",
-        format!(
-            "unknown key {:?}. Use one character or a name such as enter, tab, esc, up, pagedown, f5, ctrl, alt, shift, win",
-            cut(s, 40)
-        ),
+        "unknown key. Use one character or a name such as enter, tab, esc, up, pagedown, f5, ctrl, alt, shift, win. To type a text, use `type`",
     ))
 }
 
@@ -269,12 +278,85 @@ impl Drop for Hands {
     }
 }
 
+/// How long to wait for a desktop that is changing, such as to the lock screen
+/// or back.
+const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Whether what just failed may work in a moment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows changes desktops")
+)]
+pub enum Again {
+    No,
+    Soon,
+    /// As soon as somebody lets go of a key or button. Until then the last
+    /// picture is as good as any.
+    LetGo,
+}
+
+/// How long to wait for a picture.
+#[derive(Clone, Copy)]
+struct Patience {
+    soon: Duration,
+    let_go: Duration,
+}
+
+/// For a single picture.
+const ONCE: Patience = Patience {
+    soon: PATIENCE,
+    let_go: PATIENCE,
+};
+
+/// A picture. Waits a while if there is none just now, unless nobody wants it
+/// any more.
+fn look(screen: &mut Screen, most: Patience, wanted: &dyn Fn() -> bool) -> Result<Frame> {
+    wait_for(
+        || screen.capture().map_err(|e| (e, screen.again())),
+        most,
+        wanted,
+    )
+}
+
+fn wait_for<T>(
+    mut take: impl FnMut() -> Result<T, (anyhow::Error, Again)>,
+    most: Patience,
+    wanted: &dyn Fn() -> bool,
+) -> Result<T> {
+    let start = Instant::now();
+    let mut soon = start;
+    loop {
+        let (why, again) = match take() {
+            Ok(t) => return Ok(t),
+            Err(e) => e,
+        };
+        let more = match again {
+            Again::No => false,
+            Again::Soon => soon.elapsed() < most.soon,
+            Again::LetGo => {
+                soon = Instant::now();
+                start.elapsed() < most.let_go
+            }
+        };
+        if !more || !wanted() {
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(match again {
+            // That has waited already.
+            Again::LetGo => 20,
+            _ => 200,
+        }));
+    }
+}
+
 /// Do the actions, then take the picture. If an action fails, the error says
 /// how many were done before it.
 pub fn act(events: &[Event], shot: Option<&Shot>, halt: Halt) -> Result<(Acted, Vec<u8>)> {
     let mut screen = shot.map(|_| Screen::open()).transpose()?;
+    let wanted = || halt().is_ok();
     let before = match &mut screen {
-        Some(s) if !events.is_empty() => Some(s.capture()?),
+        Some(s) if !events.is_empty() => Some(look(s, ONCE, &wanted)?),
         _ => None,
     };
     if !events.is_empty() {
@@ -295,7 +377,7 @@ pub fn act(events: &[Event], shot: Option<&Shot>, halt: Halt) -> Result<(Acted, 
         vec![],
     );
     if let (Some(want), Some(screen)) = (shot, &mut screen) {
-        let (mut frame, settled) = settle(screen, want.settle_ms)?;
+        let (mut frame, settled) = settle(screen, want.settle_ms, &wanted)?;
         // Compared without the pointer: moving it is no sign that a click did
         // anything.
         let changed = before.map(|b| b.data != frame.data);
@@ -314,18 +396,18 @@ pub fn act(events: &[Event], shot: Option<&Shot>, halt: Halt) -> Result<(Acted, 
 }
 
 /// Wait until two pictures in a row match, so menus and pages have opened.
-fn settle(screen: &mut Screen, max_ms: u64) -> Result<(Frame, bool)> {
+fn settle(screen: &mut Screen, max_ms: u64, wanted: &dyn Fn() -> bool) -> Result<(Frame, bool)> {
     let end = Instant::now() + Duration::from_millis(max_ms.min(30_000));
     if max_ms > 0 {
         std::thread::sleep(Duration::from_millis(100));
     }
-    let mut last = screen.capture()?;
+    let mut last = look(screen, ONCE, wanted)?;
     if max_ms == 0 {
         return Ok((last, true));
     }
     loop {
         std::thread::sleep(Duration::from_millis(150));
-        let next = screen.capture()?;
+        let next = look(screen, ONCE, wanted)?;
         if next.data == last.data {
             return Ok((next, true));
         }
@@ -407,12 +489,64 @@ mod tests {
             parse_combo("ContextMenu").unwrap(),
             [Named(super::Named::Menu)]
         );
-        for bad in ["", "ctrl+", "ctrl+nope", "f25", "f99"] {
-            assert!(parse_combo(bad).is_err(), "{bad}");
+        for (c, key) in [
+            ("\n", super::Named::Enter),
+            ("\r", super::Named::Enter),
+            ("\t", super::Named::Tab),
+        ] {
+            assert_eq!(parse_combo(c).unwrap(), [Named(key)]);
         }
-        // This message ends up in the activity log, so it must stay short.
-        let long = parse_combo(&"x".repeat(100_000)).unwrap_err();
-        assert!(long.to_string().len() < 300);
+        for bad in [
+            "",
+            "ctrl+",
+            "ctrl+nope",
+            "f25",
+            "f99",
+            "\0",
+            "\u{1b}",
+            "\u{9f}",
+        ] {
+            let e = parse_combo(bad).unwrap_err().to_string();
+            assert!(e.starts_with("BAD_KEY"), "{bad:?}: {e}");
+        }
+        // This message ends up in the activity log. It must stay short, and the
+        // text may be a password that was meant for somewhere else.
+        for s in ["hunter2", "ctrl+hunter2", &"hunter2".repeat(10_000)] {
+            let e = parse_combo(s).unwrap_err().to_string();
+            assert!(e.len() < 300 && !e.contains("hunter"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_held_key_is_waited_for_much_longer() {
+        let most = Patience {
+            soon: Duration::from_millis(250),
+            let_go: Duration::MAX,
+        };
+        // Fails like this, and then works.
+        let run = |fails: &[Again], most, wanted: &dyn Fn() -> bool| {
+            let mut left = fails.iter();
+            let take = || match left.next() {
+                Some(a) => Err((anyhow::anyhow!("{a:?}"), *a)),
+                None => Ok(()),
+            };
+            wait_for(take, most, wanted).map_err(|e| e.to_string())
+        };
+        let yes = || true;
+        use Again::*;
+        assert_eq!(run(&[Soon], most, &yes), Ok(()));
+        assert_eq!(run(&[Soon; 9], most, &yes), Err("Soon".into()));
+        assert_eq!(run(&[LetGo; 30], most, &yes), Ok(()));
+        // What comes after a long wait gets its own time.
+        let both = [&[LetGo; 30][..], &[Soon]].concat();
+        assert_eq!(run(&both, most, &yes), Ok(()));
+        let once = Patience {
+            let_go: most.soon,
+            ..most
+        };
+        assert_eq!(run(&[LetGo; 90], once, &yes), Err("LetGo".into()));
+        assert_eq!(run(&[No], most, &yes), Err("No".into()));
+        assert_eq!(run(&[LetGo], most, &|| false), Err("LetGo".into()));
     }
 
     #[test]

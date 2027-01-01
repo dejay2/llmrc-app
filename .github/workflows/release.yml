@@ -47,16 +47,57 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
             MSYS_NO_PATHCONV=1 iscc /Qp "/DVersion=$version" "/DFrom=$(cygpath -w "$PWD/target/${{ matrix.target }}/release")" 'installer\llmrc.iss'
-            cp target/installer/llmrc-setup.exe out/
+            mkdir unsealed && cp target/installer/llmrc-setup.exe unsealed/
           fi
           ls -l out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: out/*
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsealed
+          path: unsealed/llmrc-setup.exe
+
+  # Puts the owner's seal on the installer, without which no llmrc takes it as an
+  # update. The key is only in this one step, which runs nothing but our own short
+  # script and openssl.
+  seal:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsealed
+          path: unsealed
+      - id: about
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          public=$(sed -n 's/^ *None => "\([0-9a-f]\{64\}\)",$/\1/p' src/update/seal.rs)
+          [ "v$version" = "$TAG" ] || { echo "the tag is $TAG, but this is version $version"; exit 1; }
+          [ -n "$public" ] || { echo "no public key found"; exit 1; }
+          mkdir sealed
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "public=$public" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ github.ref_name }}
+      - run: python3 -I installer/seal.py unsealed/llmrc-setup.exe "$VERSION" windows-x64 "$PUBLIC" sealed/llmrc-setup.exe
+        env:
+          LLMRC_UPDATE_KEY: ${{ secrets.LLMRC_UPDATE_KEY }}
+          VERSION: ${{ steps.about.outputs.version }}
+          PUBLIC: ${{ steps.about.outputs.public }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llmrc-setup
+          path: sealed/llmrc-setup.exe
 
   draft:
-    needs: build
+    needs: [build, seal]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -64,6 +105,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
+          # Not the one without a seal.
+          pattern: llmrc-*
           merge-multiple: true
       - run: |
           cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS

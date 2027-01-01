@@ -214,15 +214,17 @@ pub enum Use {
     Act,
     /// A request too long to be an ordinary one.
     Long,
+    /// An update on its way to it.
+    Update,
 }
 
 /// How much each device has in use now.
 #[derive(Default)]
-pub struct Devices(Arc<Mutex<HashMap<String, [usize; 5]>>>);
+pub struct Devices(Arc<Mutex<HashMap<String, [usize; 6]>>>);
 
 /// In use until this is dropped.
 pub struct Held {
-    all: Arc<Mutex<HashMap<String, [usize; 5]>>>,
+    all: Arc<Mutex<HashMap<String, [usize; 6]>>>,
     device: String,
     what: Use,
 }
@@ -236,6 +238,7 @@ impl Devices {
             Use::View => (4, "live views"),
             Use::Act => (4, "pictures or actions"),
             Use::Long => (4, "long requests"),
+            Use::Update => (2, "updates"),
         };
         let mut all = self.0.lock().unwrap();
         let now = all.entry(device.into()).or_default();
@@ -261,7 +264,7 @@ impl Drop for Held {
         let mut all = self.all.lock().unwrap();
         if let Some(now) = all.get_mut(&self.device) {
             now[self.what as usize] -= 1;
-            if *now == [0; 5] {
+            if *now == [0; 6] {
                 all.remove(&self.device);
             }
         }

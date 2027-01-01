@@ -4,6 +4,8 @@ use anyhow::Result;
 use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
 use xcap::Monitor;
 
+#[cfg(not(windows))]
+use super::Again;
 use super::{Frame, Key, Named};
 use crate::proto::{Button, fail};
 
@@ -25,7 +27,7 @@ fn hint(e: impl std::fmt::Display) -> anyhow::Error {
     let help = if cfg!(target_os = "macos") {
         ". On this Mac, open System Settings > Privacy & Security and allow llmrc under both Screen Recording and Accessibility, then restart llmrc"
     } else {
-        ". The screen may be locked or showing a permission prompt, which llmrc cannot use yet"
+        ". The screen may have just been locked, or show a permission prompt, which llmrc cannot use"
     };
     fail("NO_DESKTOP", format!("{e}{help}"))
 }
@@ -53,6 +55,18 @@ impl Screen {
         })
     }
 
+    /// A desktop that cannot be seen stays like that.
+    #[cfg(not(windows))]
+    pub fn again(&self) -> Again {
+        Again::No
+    }
+
+    #[cfg(not(windows))]
+    pub fn note(&self) -> Option<String> {
+        None
+    }
+
+    #[cfg(not(windows))]
     pub fn draw_pointer(&self, _: &mut Frame) -> Result<()> {
         Ok(())
     }

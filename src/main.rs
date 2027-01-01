@@ -1,3 +1,4 @@
+mod admin;
 mod client;
 mod config;
 mod desktop;
@@ -7,6 +8,8 @@ mod group;
 mod host;
 mod limits;
 mod links;
+#[cfg(any(windows, test))]
+mod lockscreen;
 mod net;
 mod ops;
 mod owner;
@@ -21,6 +24,7 @@ mod status;
 mod term;
 mod tree;
 mod tty;
+mod update;
 mod view;
 mod vnet;
 mod window;
@@ -93,6 +97,13 @@ enum Cmd {
     Network {
         #[command(subcommand)]
         what: vnet::Network,
+    },
+    /// Whether this computer can also be seen and used while it is locked: on or
+    /// off
+    #[cfg(windows)]
+    Lockscreen {
+        #[command(subcommand)]
+        what: lockscreen::Lockscreen,
     },
     /// Looks after the private network card. The system starts this
     #[command(hide = true)]
@@ -239,6 +250,8 @@ enum Cmd {
         #[arg(long, hide = true)]
         alone: bool,
     },
+    /// Put the newest version on this computer, from another one of yours
+    Update(update::Update),
     /// What the Windows installer needs done
     #[command(hide = true)]
     Installer {
@@ -486,6 +499,8 @@ async fn run(cmd: Option<Cmd>) -> Result<i32> {
             not_mine,
         }) => add(&code, name, (mine || not_mine).then_some(mine)).await?,
         Some(Cmd::Network { what }) => vnet::command(what)?,
+        #[cfg(windows)]
+        Some(Cmd::Lockscreen { what }) => lockscreen::command(what)?,
         Some(Cmd::Netd { user }) => vnet::helper::run(&user).await?,
         Some(Cmd::Forget { host }) => {
             if owner::in_group(&host).is_ok() {
@@ -664,6 +679,7 @@ async fn run(cmd: Option<Cmd>) -> Result<i32> {
         }
         Some(Cmd::Window { no_open, alone }) => window::run(!no_open, alone).await?,
         Some(Cmd::Installer { what }) => return window::installer(what).await,
+        Some(Cmd::Update(u)) => update::command(u).await?,
         Some(Cmd::Skill) => print!("{GUIDE}"),
     }
     Ok(0)

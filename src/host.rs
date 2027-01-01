@@ -32,6 +32,7 @@ use crate::{
     proto::*,
     service,
     term::{Terms, without_questions},
+    update,
 };
 
 struct Live {
@@ -731,8 +732,9 @@ impl Host {
                 self.allowed(&who.device, &req.scopes())
             };
             may.inspect_err(|_| refuse(&req.summary()))?;
-            // Routine, and happens with every command to any computer.
-            if !req.member() {
+            // Routine, and happens with every command to any computer, or
+            // whenever a window is opened on one.
+            if !req.member() && !matches!(req, Req::Update) {
                 self.note(who, &req.summary());
             }
             let acting = matches!(req, Req::Act { .. });
@@ -779,6 +781,9 @@ impl Host {
     fn allowed(&self, device: &str, need: &[Scope]) -> Result<()> {
         not_stopped()?;
         let peers = config::peers()?;
+        if need.is_empty() && known(device)?.is_none() {
+            return Err(fail("NOT_PAIRED", "this computer no longer knows that one"));
+        }
         let have = peers
             .get(device)
             .map(|p| p.scopes.as_slice())
@@ -966,6 +971,11 @@ impl Host {
                 write_json(s, &Reply::Ok(group::load()?.news())).await
             }
             Req::Online => write_json(s, &Reply::Ok(self.links.state())).await,
+            Req::Update => write_json(s, &Reply::Ok(update::offer()?)).await,
+            Req::SendUpdate { version } => {
+                let _held = self.devices.take(device, Use::Update, who.strong)?;
+                update::send(&version, s).await
+            }
             Req::Pass => {
                 who.passing.store(true, Relaxed);
                 let line = self.links.hub.add_user(conn.clone());
@@ -1014,6 +1024,10 @@ impl Host {
                 let id = u32::from_be_bytes(m[1..5].try_into()?);
                 sent_at.lock().unwrap().insert(id, Instant::now());
                 write_frame(s, &[&m]).await?;
+                let note = flow.note.lock().unwrap().take();
+                if let Some(note) = note {
+                    write_json(s, &Reply::<()>::Err(not_done(&note))).await?;
+                }
                 next = loop {
                     tokio::select! {
                         m = frames.recv() => break m,
