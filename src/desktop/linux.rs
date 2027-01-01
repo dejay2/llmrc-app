@@ -681,6 +681,12 @@ mod tests {
         std::fs::write(f.0.join("X4"), "").unwrap();
         std::fs::write(f.0.join("other"), "").unwrap();
         assert_eq!(displays(&f.0), [3, 4, 5, 12]);
+        // A program that another test starts right now has a copy of it, until
+        // it runs.
+        let start = std::time::Instant::now();
+        while dial(&f.0, 3).is_some() && start.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let open = [3, 4, 5, 12].map(|n| dial(&f.0, n).is_some());
         assert_eq!(open, [false, false, true, true]);
     }
