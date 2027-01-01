@@ -26,7 +26,7 @@ Then open **llmrc** from the Start menu:
 
 The same window shows your computers and their screens, decides which of them may control this one, and stops sharing. While a computer is shared there is also a small llmrc window on its taskbar: closing that stops sharing until you next log in.
 
-To update, run the newer `llmrc-setup.exe` on the computer itself or through its screen, not with `llmrc exec` or `llmrc shell`: the update stops what llmrc started. To remove llmrc, use **Installed apps** in the Windows settings. That keeps its keys and the list of your computers, in `%LOCALAPPDATA%\llmrc`, for if you install it again.
+To update, press **Update** in that window. It gets the newest version from another of your computers, and only installs what has the owner's seal. [docs/updates.md](docs/updates.md) tells how to hand out a new version, and why this is safe. Or run the newer `llmrc-setup.exe` by hand, on the computer itself or through its screen, not with `llmrc exec` or `llmrc shell`: it stops what llmrc started. To remove llmrc, use **Installed apps** in the Windows settings. That keeps its keys and the list of your computers, in `%LOCALAPPDATA%\llmrc`, for if you install it again.
 
 On Linux and Mac, `llmrc window` prints an address that shows the same window in your browser.
 
@@ -84,9 +84,27 @@ llmrc allow laptop --only files     # or only some things
 llmrc network on
 ```
 
-This gives the computer a private address, shown by `llmrc`, that any program can use: a file share, a website you are building, a game, a database. Do it on each computer that should have one. It asks for administrator rights once, to install a small helper that makes the network card. `llmrc network off` removes it. The helper is a copy of its own, so after updating llmrc run `llmrc network on` again.
+This gives the computer a private address, shown by `llmrc`, that any program can use: a file share, a website you are building, a game, a database. Do it on each computer that should have one. It asks for administrator rights once, to install a small helper that makes the network card. `llmrc network off` removes it. The helper is a copy of its own, so after updating llmrc run `llmrc network on` again. The window reminds you, with a button on Windows.
 
 Another computer gets in only if you allowed it `forward` (which `llmrc allow <name>` includes). Answers to what you started yourself always come back. If this computer has a firewall of its own, that must let the traffic in too; with `ufw` on Linux: `sudo ufw allow in on llmrc`.
+
+## While a Windows PC is locked
+
+Closing a Remote Desktop window locks the PC, and llmrc then has nothing to show. To see and use it all the same, switch this on there, once:
+
+```
+llmrc lockscreen on
+```
+
+or open llmrc on that PC and choose **Also work when this PC is locked**. Windows asks for permission, so do this at the PC or through Remote Desktop. From then on `llmrc view` shows the lock screen or login screen. Take control, type your password, and the same view goes on with your desktop.
+
+- A computer that you gave `view` then also sees the lock screen. One with `control` can also type there. Without your password that gets it no further than somebody who stands at the PC.
+- It works for the person who switched it on. It shows nothing while somebody else is signed in at the PC, and never a "Do you want to allow this app" prompt. While such a prompt waits, also behind the lock screen, the lock screen cannot be used either. The prompt goes away by itself after about two minutes.
+- The picture of the lock screen stands still while a key or mouse button is down there, or the mouse moves. Windows can show a typed password at such a moment, and llmrc must not.
+- If you lock the PC inside an open Remote Desktop window, llmrc shows the PC's own screen. Signing in there ends the Remote Desktop window and moves your session to that screen.
+- If the lock screen says "Press Ctrl+Alt+Delete", as some PCs at work do, llmrc cannot unlock it: no program can press that.
+
+`llmrc lockscreen off` removes it, and so does uninstalling llmrc. It has nothing to do with the private network: either works without the other. After most updates it goes on working; if not, llmrc says so and you switch it on again. [docs/lockscreen.md](docs/lockscreen.md) has the details.
 
 ## For AI agents
 
@@ -111,7 +129,9 @@ While you hold control in `llmrc view`, the agent cannot use the mouse or keyboa
 | `add`, `forget`, `ping` | Computers you control |
 | `allow`, `remove`, `leave` | Your group of computers |
 | `network on`, `network off` | A private address that any program can use |
+| `lockscreen on`, `lockscreen off` | Also see and use this Windows PC while it is locked |
 | `window` | Do the everyday things by clicking |
+| `update`, `update --check`, `update offer` | Get the newest version from another of your computers, or give it to them |
 | `up`, `down`, `host`, `pair`, `devices`, `revoke`, `stop`, `resume`, `router`, `relay` | Sharing this computer |
 
 ## Staying in charge
@@ -129,7 +149,7 @@ While you hold control in `llmrc view`, the agent cannot use the mouse or keyboa
 - `llmrc view` gives the browser its address in a small file that only you can read, `llmrc-view-….html` in your home folder on Linux and Mac. It is deleted once the page is open, or after a minute.
 - On Linux, llmrc by itself only uses a desktop that runs as you or as root, so another user cannot put a false one in its place. To use any other, set `DISPLAY` before starting llmrc.
 - Nothing another computer says can give anybody control here. It can only add a name and address, or take access away.
-- llmrc runs as you, never as administrator or root. The one exception is the helper of `llmrc network on`. It only passes packets between the network card and llmrc, and never uses the network itself.
+- llmrc runs as you, never as administrator or root. There are two exceptions, and each is there only if you switch it on. The helper of `llmrc network on` only passes packets between the network card and llmrc. The helper of `llmrc lockscreen on` only shows the lock screen of Windows and types there, and only while the PC is locked or nobody is signed in. Neither uses the network itself.
 
 ## How the link works
 
@@ -156,7 +176,7 @@ If every computer gets a new address at the same moment, they cannot find each o
 ## What it cannot do yet
 
 - **Linux with Wayland:** no desktop, only commands, files and ports. The desktop needs an X11 session.
-- **Windows:** no access to the lock screen, the login screen, "Do you want to allow this app" prompts, or programs running as administrator.
+- **Windows:** no access to "Do you want to allow this app" prompts or programs running as administrator. The lock screen and login screen need `llmrc lockscreen on`.
 - **Mac:** you must allow llmrc under Screen Recording and Accessibility in System Settings, and may have to again after an update.
 - **Main screen only** on Windows and Mac.
 - **No sound, no shared clipboard, no whole folders** with `cp`.
@@ -172,10 +192,13 @@ You need [Rust](https://rustup.rs) and a C++ compiler. [NASM](https://nasm.us) i
 cargo build --release
 cargo test
 iscc /DVersion=1.2.3 installer\llmrc.iss            # the Windows installer, with Inno Setup 6
+eval "$(tests/throwaway-key.sh)"                         # a key to sign test updates with
 LLMRC_TEST_INSTALL=1 cargo test -- --include-ignored     # also uses the real mouse and screen, and
-                                                         # installs and removes the network helper.
-                                                         # Linux needs Xvfb, xterm and xrandr for it
+                                                         # installs and removes the helpers. Linux
+                                                         # needs Xvfb, xterm and xrandr for it
 ```
+
+On Windows, one of those tests, `a_locked_computer`, also needs `LLMRC_TEST_LOCKSCREEN=1`, and fails without it. **It gives your Windows user a new random password, which stays.** It shows that password and then waits ten seconds before it locks the PC; without it you cannot sign in again. It also adds a user `llmrcasker` for a while, signs that one in, and changes how Windows asks for permissions and Ctrl+Alt+Del. All of that except the password is put back at the end, also when the test fails, but not when it is killed. Use a computer that you can throw away.
 
 [docs/research.md](docs/research.md) explains why it is built this way.
 

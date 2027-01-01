@@ -16,6 +16,9 @@ use tokio_tungstenite::tungstenite::{
     handshake::client::{Request, generate_key},
 };
 
+#[path = "parts/update.rs"]
+mod update;
+
 const BIN: &str = env!("CARGO_BIN_EXE_llmrc");
 
 struct Pc(PathBuf);
@@ -1795,6 +1798,15 @@ fn the_window_does_it_by_clicking() {
 
     here.sees("itself", |s| {
         s["sharing"] == false && s["ours"] == json!([])
+    });
+    // Only Windows needs that, and nothing has switched it on.
+    let locked = if cfg!(windows) {
+        json!("off")
+    } else {
+        json!(null)
+    };
+    here.sees("the lock screen switch", |s| {
+        s.as_object().unwrap().get("lockscreen") == Some(&locked)
     });
     there.sees("itself", |s| s["sharing"] == true);
     assert_eq!(here.click(json!({"do": "code"})), Err("NOT_SHARED".into()));

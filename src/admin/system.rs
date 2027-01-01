@@ -146,13 +146,23 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf, ptr::null_mut};
+    use std::{
+        ffi::OsString,
+        io,
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        path::PathBuf,
+        ptr::null_mut,
+    };
 
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE, LocalFree},
+        Foundation::LocalFree,
         Security::{
-            Authorization::ConvertSidToStringSidW, GetTokenInformation, TOKEN_ELEVATION,
-            TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+            Authorization::ConvertSidToStringSidW, GetTokenInformation, PSID, TOKEN_ACCESS_MASK,
+            TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+            TokenUser,
         },
         System::{
             Com::CoTaskMemFree,
@@ -170,7 +180,7 @@ mod imp {
 
     /// # Safety
     /// `p` must point to zero-terminated text.
-    unsafe fn text(p: *const u16) -> OsString {
+    pub unsafe fn text(p: *const u16) -> OsString {
         let mut n = 0;
         // SAFETY: stops at the zero that the caller promised.
         unsafe {
@@ -181,33 +191,53 @@ mod imp {
         }
     }
 
-    /// What Windows knows about who runs this program. In whole numbers, so that
+    /// What Windows knows about a user's rights. In whole numbers, so that
     /// the start is properly aligned. Windows insists on the exact size for
     /// answers that always have the same one.
-    fn token(what: TOKEN_INFORMATION_CLASS, size: usize) -> io::Result<[u64; 32]> {
+    fn about(t: &OwnedHandle, what: TOKEN_INFORMATION_CLASS, size: usize) -> io::Result<[u64; 32]> {
         let mut out = [0u64; 32];
-        let (mut t, mut len): (HANDLE, u32) = (null_mut(), 0);
-        // SAFETY: Windows writes at most the given size into `out`. The handle
-        // is closed once.
+        let (size, mut len) = (size.min(size_of_val(&out)) as u32, 0);
+        // SAFETY: Windows writes at most the given size into `out`, and the
+        // handle is open.
+        let ok = unsafe {
+            let t = t.as_raw_handle();
+            GetTokenInformation(t, what, out.as_mut_ptr().cast(), size, &mut len)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(out)
+    }
+
+    /// This program's own rights, to be used for `access`.
+    pub fn token(access: TOKEN_ACCESS_MASK) -> io::Result<OwnedHandle> {
+        let mut t = null_mut();
+        // SAFETY: what Windows hands out is ours, and is closed once.
         unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t) == 0 {
+            if OpenProcessToken(GetCurrentProcess(), access, &mut t) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let size = size.min(size_of_val(&out)) as u32;
-            let ok = GetTokenInformation(t, what, out.as_mut_ptr().cast(), size, &mut len);
-            let e = io::Error::last_os_error();
-            CloseHandle(t);
-            if ok == 0 { Err(e) } else { Ok(out) }
+            Ok(OwnedHandle::from_raw_handle(t))
         }
     }
 
     pub fn user() -> Result<String> {
-        let t = token(TokenUser, 256)?;
+        user_of(&token(TOKEN_QUERY)?)
+    }
+
+    pub fn user_of(token: &OwnedHandle) -> Result<String> {
+        let t = about(token, TokenUser, 256)?;
+        // SAFETY: `t` starts with a TOKEN_USER that points into `t` itself.
+        unsafe { sid_text((*t.as_ptr().cast::<TOKEN_USER>()).User.Sid) }
+    }
+
+    /// # Safety
+    /// `sid` must point to a whole SID.
+    unsafe fn sid_text(sid: PSID) -> Result<String> {
         let mut p = null_mut();
-        // SAFETY: `t` starts with a TOKEN_USER that points into `t` itself. The
-        // text is copied before it is freed.
+        // SAFETY: as promised by the caller. The text is copied before it is
+        // freed.
         unsafe {
-            let sid = (*t.as_ptr().cast::<TOKEN_USER>()).User.Sid;
             if ConvertSidToStringSidW(sid, &mut p) == 0 {
                 return Err(io::Error::last_os_error()).context("cannot tell who you are");
             }
@@ -227,7 +257,11 @@ mod imp {
     }
 
     pub fn is_admin() -> Result<bool> {
-        let t = token(TokenElevation, size_of::<TOKEN_ELEVATION>())?;
+        let t = about(
+            &token(TOKEN_QUERY)?,
+            TokenElevation,
+            size_of::<TOKEN_ELEVATION>(),
+        )?;
         // SAFETY: `t` starts with a TOKEN_ELEVATION.
         Ok(unsafe { (*t.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated } != 0)
     }

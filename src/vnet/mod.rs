@@ -9,14 +9,15 @@ pub mod gate;
 pub mod helper;
 mod packet;
 mod setup;
-mod system;
 
 use std::{io::ErrorKind, net::Ipv4Addr, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use tokio::io::{ReadHalf, WriteHalf, split};
 
-pub use setup::{Network, command, is_on, is_on_for_us};
+pub use setup::{Network, PART, command};
+
+use crate::admin::system;
 
 /// The largest packet. Every IPv6 link must carry this much, and it leaves room
 /// for our own wrapping on ordinary ones.
@@ -80,7 +81,7 @@ pub async fn open(ip: Ipv4Addr) -> Result<Option<(Reader, Writer)>> {
             // Windows says "busy", which has no name of its own here.
             let busy = cfg!(windows) && e.raw_os_error() == Some(231);
             let absent = matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused);
-            if absent && !is_on() {
+            if absent && !PART.is_on() {
                 return Ok(None);
             }
             if absent {

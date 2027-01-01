@@ -50,6 +50,9 @@ pub struct Status {
     pub code_unused: bool,
     pub ip: Option<String>,
     pub network: String,
+    /// Whether it can also be used while it is locked. None where that cannot be
+    /// chosen: only Windows needs it.
+    pub lockscreen: Option<&'static str>,
     pub ours: Vec<Computer>,
     /// Computers of others that this one can control.
     pub theirs: Vec<Guest>,
@@ -73,6 +76,22 @@ pub async fn online() -> Result<links::State> {
     tokio::time::timeout(Duration::from_secs(5), ask).await?
 }
 
+#[cfg(windows)]
+fn lockscreen() -> Result<Option<&'static str>> {
+    use crate::lockscreen::{State, state};
+    Ok(Some(match state()? {
+        State::Off => "off",
+        State::On => "on",
+        State::Old => "old",
+        State::Other => "other",
+    }))
+}
+
+#[cfg(not(windows))]
+fn lockscreen() -> Result<Option<&'static str>> {
+    Ok(None)
+}
+
 pub async fn status() -> Result<Status> {
     let (sharing, stopped) = (host::running()?, config::stopped()?);
     let (me, group, peers) = (
@@ -84,7 +103,9 @@ pub async fn status() -> Result<Status> {
     let online = online().await;
     let network = match &online {
         Ok(o) if !o.network.is_empty() => o.network.clone(),
-        _ if vnet::is_on() && !sharing => "waits for this computer to be shared (llmrc up)".into(),
+        _ if vnet::PART.is_on() && !sharing => {
+            "waits for this computer to be shared (llmrc up)".into()
+        }
         _ => String::new(),
     };
     let (mut ours, mut theirs) = (vec![], vec![]);
@@ -139,6 +160,7 @@ pub async fn status() -> Result<Status> {
             .filter(|_| network == "on")
             .map(|n| n.ip.to_string()),
         network,
+        lockscreen: lockscreen()?,
         ours,
         theirs,
         guests: peers

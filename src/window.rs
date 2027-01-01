@@ -21,14 +21,18 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
+    admin::Part,
     config,
     door::Door,
     group, host, owner,
     proto::*,
-    service, status,
+    service, status, update,
     view::{self, View},
     vnet,
 };
+
+#[cfg(windows)]
+use crate::lockscreen;
 
 const PAGE: &str = include_str!("window.html");
 /// Held, together with others, by every open window.
@@ -45,6 +49,8 @@ pub enum Installer {
     Close,
     /// Share again after an update, if this computer starts sharing by itself
     Start,
+    /// Keep this installer for the owner's other computers, if it has a seal
+    Keep { file: std::path::PathBuf },
     /// Undo everything llmrc set up outside its own folders
     Remove,
 }
@@ -61,31 +67,51 @@ pub async fn installer(what: Installer) -> Result<i32> {
             }
             service::install()?;
         }
+        Installer::Keep { file } => {
+            update::keep_file(&file)?;
+        }
         Installer::Remove => {
             // All of it, even if a part fails.
-            let closed = close_all().await;
-            let stopped = owner::stop_sharing().await;
-            if vnet::is_on_for_us()? {
-                vnet::command(vnet::Network::Off)?;
+            let done = [
+                close_all().await,
+                owner::stop_sharing().await.map(|_| ()),
+                remove(&vnet::PART, || vnet::command(vnet::Network::Off)),
+                #[cfg(windows)]
+                remove(&lockscreen::PART, || {
+                    lockscreen::command(lockscreen::Lockscreen::Off)
+                }),
+                update::forget(),
+            ];
+            let failed = done.into_iter().filter_map(Result::err);
+            let failed: Vec<_> = failed.map(|e| told(&e)).collect();
+            if !failed.is_empty() {
+                bail!("{}", failed.join("\n"));
             }
-            closed?;
-            stopped?;
         }
     }
     Ok(0)
+}
+
+/// Only what this user switched on.
+fn remove(part: &Part, off: impl FnOnce() -> Result<()>) -> Result<()> {
+    if part.is_on_for_us()? { off() } else { Ok(()) }
 }
 
 fn lock_file() -> Result<std::fs::File> {
     config::private_file(&config::dir()?.join(LOCK), true)
 }
 
-async fn close_all() -> Result<()> {
-    let closed = || match lock_file()?.try_lock() {
-        Ok(()) => Ok(true),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+/// Is there a window of llmrc on this computer?
+pub fn is_open() -> Result<bool> {
+    match lock_file()?.try_lock() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(e) => Err(e.into()),
-    };
-    if !config::ask_to_end(CLOSE, closed).await? {
+    }
+}
+
+pub async fn close_all() -> Result<()> {
+    if !config::ask_to_end(CLOSE, || Ok(!is_open()?)).await? {
         bail!("a window of llmrc does not close");
     }
     Ok(())
@@ -129,8 +155,22 @@ enum What {
     TurnAway {
         device: String,
     },
+    /// Whether this computer can also be used while it is locked.
+    #[cfg(windows)]
+    Lockscreen {
+        on: bool,
+    },
     /// After another computer took this one out of the group.
     StartAfresh,
+    CheckForUpdates,
+    /// To the version on the button.
+    Update {
+        version: String,
+    },
+    /// A helper that is older than this program.
+    Renew {
+        helper: String,
+    },
 }
 
 struct Window {
@@ -144,6 +184,7 @@ struct Window {
     used: Arc<()>,
     /// A page was open at some time, however short.
     opened: AtomicBool,
+    updates: update::Updates,
 }
 
 pub async fn run(open: bool, alone: bool) -> Result<()> {
@@ -172,6 +213,7 @@ async fn serve(open: bool) -> Result<()> {
         changed: Notify::new(),
         used: Arc::default(),
         opened: AtomicBool::new(false),
+        updates: update::Updates::new(),
     });
     if open {
         open_window(&w.door)?;
@@ -208,6 +250,7 @@ async fn serve(open: bool) -> Result<()> {
     };
     tokio::select! {
         r = accept => r,
+        () = w.updates.run() => unreachable!("it never ends"),
         e = w.door.forced("Open llmrc again") => Err(e),
         _ = config::asked_to_end(CLOSE) => Ok(()),
         _ = tokio::signal::ctrl_c() => Ok(()),
@@ -253,6 +296,14 @@ async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
         #[allow(unreachable_code)]
         anyhow::Ok(())
     };
+    let updates = async {
+        let mut changes = w.updates.changes();
+        loop {
+            say.send(json!({ "update": changes.next().await? })).await?;
+        }
+        #[allow(unreachable_code)]
+        anyhow::Ok(())
+    };
     let hear = async {
         // An error here only means the window was closed.
         while let Some(Ok(m)) = inn.next().await {
@@ -275,7 +326,7 @@ async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
         }
         Ok(())
     };
-    tokio::select! { r = send => r, r = watch => r, r = hear => r }
+    tokio::select! { r = send => r, r = watch => r, r = updates => r, r = hear => r }
 }
 
 async fn act(w: &Arc<Window>, what: What) -> Result<Value> {
@@ -292,9 +343,24 @@ async fn act(w: &Arc<Window>, what: What) -> Result<Value> {
         });
         return Ok(json!({ "url": url }));
     }
+    // These take long, and have a lock of their own.
+    match what {
+        What::CheckForUpdates => return w.updates.check().await.map(|()| Value::Null),
+        What::Update { version } => {
+            return w.updates.install(&version).await.map(|()| Value::Null);
+        }
+        _ => {}
+    }
     let _one = w.busy.lock().await;
     Ok(match what {
-        What::View { .. } => unreachable!("handled above"),
+        What::View { .. } | What::CheckForUpdates | What::Update { .. } => {
+            unreachable!("handled above")
+        }
+        What::Renew { helper } => {
+            tokio::task::spawn_blocking(move || update::renew(&helper)).await??;
+            w.updates.look_at_helpers().await;
+            Value::Null
+        }
         What::Share => {
             let note = owner::share().await?;
             json!({ "note": note })
@@ -344,6 +410,17 @@ async fn act(w: &Arc<Window>, what: What) -> Result<Value> {
         }
         What::TurnAway { device } => {
             config::revoke_device(&device)?;
+            Value::Null
+        }
+        #[cfg(windows)]
+        What::Lockscreen { on } => {
+            let what = if on {
+                lockscreen::Lockscreen::On
+            } else {
+                lockscreen::Lockscreen::Off
+            };
+            // It waits for the owner's answer to Windows.
+            tokio::task::spawn_blocking(|| lockscreen::command(what)).await??;
             Value::Null
         }
         What::StartAfresh => {

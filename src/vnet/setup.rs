@@ -1,16 +1,21 @@
 //! Switching the private network on and off. The part that needs administrator
 //! rights runs as a program of its own, for as long as that takes.
 
-use std::{
-    path::PathBuf,
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 
 use super::{card, channel, system};
+use crate::admin::{self, Part, elevate, retry};
+#[cfg(target_os = "macos")]
+use crate::admin::{escaped, wait};
+
+pub const PART: Part = Part {
+    command: "network",
+    what: "the private network",
+    folder,
+};
 
 #[derive(Subcommand)]
 pub enum Network {
@@ -42,27 +47,7 @@ pub fn command(what: Network) -> Result<()> {
         Network::Install { user, window } => (install(&user), window),
         Network::Remove { window } => (remove(), window),
     };
-    if let Err(e) = &done
-        && window
-    {
-        eprintln!("error: {e:#}\nPress Enter to close this window.");
-        std::io::stdin().read_line(&mut String::new())?;
-    }
-    done
-}
-
-/// Installed, for this user or another one.
-pub fn is_on() -> bool {
-    program().is_ok_and(|p| p.exists())
-}
-
-/// Installed, for this user. An error if that cannot be told.
-pub fn is_on_for_us() -> Result<bool> {
-    match std::fs::read_to_string(owner_file()?) {
-        Ok(who) => Ok(who == system::user()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).context("cannot tell who the private network is on for"),
-    }
+    admin::show_error(done, window)
 }
 
 fn turn_on() -> Result<()> {
@@ -108,32 +93,8 @@ fn who_asks() -> Result<String> {
     system::user()
 }
 
-fn program() -> Result<PathBuf> {
-    let name = if cfg!(windows) { "llmrc.exe" } else { "llmrc" };
-    Ok(folder()?.join(name))
-}
-
-/// Holds the id of the user it was installed for.
-fn owner_file() -> Result<PathBuf> {
-    Ok(folder()?.join("user"))
-}
-
 fn install(user: &str) -> Result<()> {
-    if !system::is_user(user) {
-        bail!("{user:?} is not a user");
-    }
-    if !system::is_admin()? {
-        bail!("this needs administrator rights. Use: llmrc network on");
-    }
-    match std::fs::read_to_string(owner_file()?) {
-        Ok(other) if other != user => bail!(
-            "the private network is already on for another user of this computer ({other}). It can serve only one. To free it: llmrc network off"
-        ),
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).context("cannot tell who the private network is on for");
-        }
-        _ => {}
-    }
+    PART.check(user)?;
     imp::check()?;
     if let Err(e) = try_install(user) {
         // Half of it is of no use to anyone.
@@ -147,27 +108,11 @@ fn install(user: &str) -> Result<()> {
 
 fn try_install(user: &str) -> Result<()> {
     imp::stop()?;
-    system::own_folder(&folder()?)?;
-    // A copy, because what runs as administrator must not be a file that any
-    // program of this user can change. That such a program changes it just
-    // before this copy is made cannot be excluded: the user was asked to trust
-    // the file as it is now.
-    #[cfg(target_os = "linux")]
-    // Here it can: this is the very program that is running.
-    let from = "/proc/self/exe";
-    #[cfg(not(target_os = "linux"))]
-    let from = std::env::current_exe()?;
-    let from = std::fs::File::open(from).context("cannot read this program")?;
-    retry(|| {
-        use std::io::Seek;
-        (&from).rewind()?;
-        system::put(&program()?, &from, true)
-    })?;
-    system::put(&owner_file()?, user.as_bytes(), false)?;
+    PART.copy(user)?;
     imp::prepare()?;
     imp::start(user)?;
     // It is only on when the helper really runs.
-    wait(channel::listening).context("the network helper does not start")
+    channel::started()
 }
 
 fn remove() -> Result<()> {
@@ -177,94 +122,6 @@ fn remove() -> Result<()> {
     imp::stop()?;
     imp::forget()?;
     retry(|| system::remove_folder(&folder()?))
-}
-
-fn wait(ready: impl Fn() -> bool) -> Result<()> {
-    let start = Instant::now();
-    while !ready() {
-        if start.elapsed() > Duration::from_secs(20) {
-            bail!("waited 20 seconds");
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(())
-}
-
-/// Windows and macOS need a moment to let go of a program that was stopped.
-fn retry(what: impl Fn() -> Result<()>) -> Result<()> {
-    let start = Instant::now();
-    loop {
-        match what() {
-            Err(_) if start.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            r => return r,
-        }
-    }
-}
-
-#[cfg(unix)]
-fn elevate(args: &[&str]) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    // Uses this terminal, to ask for the password.
-    let done = Command::new("sudo").arg("--").arg(&exe).args(args).status();
-    match done {
-        Ok(s) if s.success() => Ok(()),
-        // It has said why.
-        Ok(_) => bail!("it did not work, for the reason shown above"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
-            "`sudo` is not installed. As root, run: {} {}",
-            exe.display(),
-            args.join(" ")
-        ),
-        Err(e) => Err(e).context("cannot run sudo"),
-    }
-}
-
-/// Windows shows its own question, and the other program gets its own window.
-#[cfg(windows)]
-fn elevate(args: &[&str]) -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.to_str().context("the program path is not plain text")?;
-    let script = format!(
-        "$ErrorActionPreference='Stop'; \
-         $p = Start-Process -FilePath {} -ArgumentList {} -Verb RunAs -Wait -PassThru; \
-         exit $p.ExitCode",
-        quoted(exe),
-        quoted(&format!("{} --window", args.join(" ")))
-    );
-    let s = Command::new(imp::powershell()?)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        // A newer PowerShell that llmrc was started from leaves the folders of
-        // its own commands there, which this one cannot use.
-        .env_remove("PSModulePath")
-        .status()
-        .context("cannot run PowerShell")?;
-    if !s.success() {
-        bail!("administrator rights were refused, or it failed for the reason shown in its window");
-    }
-    Ok(())
-}
-
-/// As one piece of text for PowerShell, which also takes curly quotes as quotes.
-#[cfg(any(windows, test))]
-fn quoted(s: &str) -> String {
-    let mut out = String::from("'");
-    for c in s.chars() {
-        if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
-            out.push(c);
-        }
-        out.push(c);
-    }
-    out + "'"
-}
-
-/// In a settings file made of tags.
-#[cfg(any(not(target_os = "linux"), test))]
-fn escaped(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 #[cfg(target_os = "linux")]
@@ -353,7 +210,7 @@ WantedBy=multi-user.target
     }
 
     pub fn start(user: &str) -> Result<()> {
-        let program = program()?;
+        let program = PART.program()?;
         let program = program.to_str().context("odd folder name")?;
         system::put(Path::new(UNIT), unit(program, user).as_bytes(), false)?;
         system::run("systemctl", &["daemon-reload"])?;
@@ -411,7 +268,7 @@ mod imp {
     }
 
     pub fn start(user: &str) -> Result<()> {
-        let program = program()?;
+        let program = PART.program()?;
         let program = escaped(program.to_str().context("odd folder name")?);
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -440,6 +297,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::admin::task;
 
     const TASK: &str = "llmrc-network";
 
@@ -452,37 +310,16 @@ mod imp {
         Ok(system::program_files()?.join("llmrc"))
     }
 
-    pub fn powershell() -> Result<PathBuf> {
-        Ok(system::system32()?.join(r"WindowsPowerShell\v1.0\powershell.exe"))
-    }
-
-    fn tasks(args: &[&str]) -> Result<()> {
-        system::run(system::system32()?.join("schtasks.exe"), args)
-    }
-
-    /// Normal users may not be allowed to see the task, so this only means
-    /// something to an administrator.
-    pub fn registered() -> Result<bool> {
-        Ok(tasks(&["/query", "/tn", TASK]).is_ok())
-    }
-
     pub fn check() -> Result<()> {
         Ok(())
     }
 
+    pub fn registered() -> Result<bool> {
+        Ok(task::registered(TASK))
+    }
+
     pub fn stop() -> Result<()> {
-        if !registered()? {
-            return Ok(());
-        }
-        // Or it would soon be started again.
-        tasks(&["/change", "/tn", TASK, "/disable"])?;
-        // Fails too when it was not running, which is fine.
-        let ended = tasks(&["/end", "/tn", TASK]);
-        if channel::listening() {
-            ended?;
-            wait(|| !channel::listening()).context("the network helper does not stop")?;
-        }
-        Ok(())
+        task::stop(TASK, &PART).context("the network helper does not stop")
     }
 
     /// Runs with only Windows' own firewall commands, whatever this user has put
@@ -496,7 +333,7 @@ mod imp {
              {script}"
         );
         system::run(
-            powershell()?,
+            task::powershell()?,
             &["-NoProfile", "-NonInteractive", "-Command", &script],
         )
     }
@@ -518,51 +355,13 @@ mod imp {
         Ok(())
     }
 
-    /// Starts with Windows, and every minute in case it has stopped: Windows
-    /// does not restart a task whose program ended by itself.
-    fn task(program: &str, user: &str) -> String {
-        let program = escaped(program);
-        format!(
-            r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<RegistrationInfo><Description>llmrc private network card</Description></RegistrationInfo>
-<Triggers>
-<BootTrigger><Enabled>true</Enabled></BootTrigger>
-<TimeTrigger><Repetition><Interval>PT1M</Interval></Repetition><StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
-</Triggers>
-<Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-<Settings>
-<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-<Priority>5</Priority>
-</Settings>
-<Actions Context="Author"><Exec><Command>"{program}"</Command><Arguments>netd --user {user}</Arguments></Exec></Actions>
-</Task>
-"#
-        )
-    }
-
     pub fn start(user: &str) -> Result<()> {
-        let program = program()?;
-        let program = program.to_str().context("odd folder name")?;
-        let text: Vec<u8> = format!("\u{feff}{}", task(program, user))
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let file = folder()?.join("task.xml");
-        system::put(&file, &text[..], false)?;
-        let name = file.to_str().context("odd folder name")?;
-        tasks(&["/create", "/tn", TASK, "/xml", name, "/f"])?;
-        system::remove_file(&file)?;
-        tasks(&["/run", "/tn", TASK])
+        let what = "llmrc private network card";
+        task::start(TASK, &PART, what, &format!("netd --user {user}"))
     }
 
     pub fn forget() -> Result<()> {
-        if registered()? {
-            tasks(&["/delete", "/tn", TASK, "/f"])?;
-        }
+        task::forget(TASK)?;
         firewall("").context("cannot remove the firewall rule")
     }
 }
@@ -572,13 +371,6 @@ pub use imp::folder;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn text_stays_text() {
-        assert_eq!(quoted("C:\\Jo's\\a.exe"), "'C:\\Jo''s\\a.exe'");
-        assert_eq!(quoted("a\u{2019};b"), "'a\u{2019}\u{2019};b'");
-        assert_eq!(escaped("a<b>&c"), "a&lt;b&gt;&amp;c");
-    }
 
     #[test]
     fn nobody_strange_is_installed_for() {

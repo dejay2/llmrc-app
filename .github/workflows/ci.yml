@@ -16,12 +16,14 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
-      # Lets a test install the network helper for real: these are thrown away.
+      # Lets tests install the helpers, and lock the computer and change its
+      # password: these are thrown away.
       LLMRC_TEST_INSTALL: 1
+      LLMRC_TEST_LOCKSCREEN: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt && rustup default stable
@@ -35,6 +37,11 @@ jobs:
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy nasm nftables xvfb openbox xterm x11-xserver-utils
+      # The tests cannot sign updates as the owner, so they get a key of their own.
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then export OPENSSL="$(brew --prefix openssl@3)/bin/openssl"; fi
+          tests/throwaway-key.sh | sed 's/^export //' >> "$GITHUB_ENV"
       - run: cargo fmt --check
       - if: runner.os == 'Windows'
         run: |
@@ -60,11 +67,28 @@ jobs:
         run: cargo test --locked --no-fail-fast -- --include-ignored
       # Also after a failed test: it is a check of its own.
       - if: ${{ !cancelled() && runner.os == 'Windows' && steps.compiled.outcome == 'success' }}
-        timeout-minutes: 8
+        timeout-minutes: 20
+        env:
+          OPENSSL: C:\Program Files\Git\usr\bin\openssl.exe
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $updates = "$env:RUNNER_TEMP\updates"
+          New-Item -ItemType Directory $updates | Out-Null
           iscc /Qp /DVersion=0.0.1 "/DFrom=$PWD\target\debug" installer\llmrc.iss
-          if ($LASTEXITCODE) { exit 1 }
-          ./tests/installer.ps1 target/installer/llmrc-setup.exe "$env:RUNNER_TEMP/pictures"
+          Copy-Item target/installer/llmrc-setup.exe "$env:RUNNER_TEMP\llmrc-setup.exe"
+          Copy-Item target/debug/llmrc.exe $updates
+          # The same program, but newer.
+          (Get-Content Cargo.toml -Raw) -replace '(?m)^version = ".*"', 'version = "99.0.0"' | Set-Content Cargo.toml -NoNewline
+          cargo build --offline
+          iscc /Qp /DVersion=99.0.0 "/DFrom=$PWD\target\debug" installer\llmrc.iss
+          git checkout Cargo.toml Cargo.lock
+          $der = [Convert]::FromHexString("302e020100300506032b657004220420$env:LLMRC_TEST_UPDATE_KEY")
+          $env:LLMRC_UPDATE_KEY = "-----BEGIN PRIVATE KEY-----`n$([Convert]::ToBase64String($der))`n-----END PRIVATE KEY-----`n"
+          python installer/seal.py target/installer/llmrc-setup.exe 99.0.0 windows-x64 $env:LLMRC_UPDATE_PUBLIC "$updates\newer.exe"
+          python installer/seal.py C:\Windows\System32\where.exe 98.0.0 windows-x64 $env:LLMRC_UPDATE_PUBLIC "$updates\broken.exe"
+          $env:LLMRC_UPDATE_KEY = $null
+          $PSNativeCommandUseErrorActionPreference = $false
+          ./tests/installer.ps1 "$env:RUNNER_TEMP\llmrc-setup.exe" "$env:RUNNER_TEMP/pictures" $updates
       - if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -80,6 +104,29 @@ jobs:
             ~/.cargo/registry
             target
           key: ${{ steps.built.outputs.cache-primary-key }}
+
+  # To try a change on a real computer before it is released.
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: |
+          choco install nasm -y --no-progress
+          $env:PATH += ';C:\Program Files\NASM'
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build --locked --release
+          if ($LASTEXITCODE) { exit 1 }
+          $version = (Select-String '^version = "(.*)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
+          iscc /Qp "/DVersion=$version" installer\llmrc.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-FileHash target\installer\llmrc-setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llmrc-setup
+          path: target/installer/llmrc-setup.exe
+          if-no-files-found: error
 
   # Known security holes in what we depend on, and secrets committed by mistake.
   scan:

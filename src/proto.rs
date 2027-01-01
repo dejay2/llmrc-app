@@ -139,6 +139,12 @@ pub enum Req {
     Pass,
     /// Which computers this one is linked with. Only answers its own computer.
     Online,
+    /// Which update does it hold? Older versions do not know this one.
+    Update,
+    /// Send that update, if it is still this version.
+    SendUpdate {
+        version: String,
+    },
 }
 
 impl Req {
@@ -152,6 +158,8 @@ impl Req {
             Req::View { .. } => vec![Scope::View],
             // Not about this computer, but only for the group. See `member`.
             Req::News(_) | Req::Pass | Req::Online => vec![],
+            // Nothing private: whoever may log in here may have it.
+            Req::Update | Req::SendUpdate { .. } => vec![],
             Req::Act { events, shot } => {
                 let mut s = vec![];
                 if !events.is_empty() {
@@ -194,6 +202,8 @@ impl Req {
             Req::News(_) => "news".into(),
             Req::Pass => "pass packets on".into(),
             Req::Online => "online".into(),
+            Req::Update => "which update".into(),
+            Req::SendUpdate { version } => format!("send update {}", q(version)),
         }
     }
 }
@@ -370,6 +380,10 @@ impl std::fmt::Display for Fail {
 impl std::error::Error for Fail {}
 
 impl Fail {
+    pub fn code_of(e: &anyhow::Error) -> Option<&str> {
+        e.downcast_ref::<Fail>().map(|f| f.code.as_str())
+    }
+
     pub fn from_error(e: anyhow::Error) -> Fail {
         let (code, msg) = match e.downcast::<Fail>() {
             Ok(f) => (f.code, f.msg),

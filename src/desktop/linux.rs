@@ -32,7 +32,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use super::{Frame, Key, Named};
+use super::{Again, Frame, Key, Named};
 use crate::proto::{Button, fail};
 
 /// Where every display has a socket. Anybody on this computer can add one.
@@ -317,6 +317,15 @@ impl Screen {
             data: img.data,
             bgr: true,
         })
+    }
+
+    /// A desktop that cannot be seen stays like that.
+    pub fn again(&self) -> Again {
+        Again::No
+    }
+
+    pub fn note(&self) -> Option<String> {
+        None
     }
 
     pub fn draw_pointer(&self, f: &mut Frame) -> Result<()> {
