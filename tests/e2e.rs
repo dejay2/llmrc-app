@@ -2417,8 +2417,11 @@ fn lying_host(me: &Pc, name: &'static str) -> tokio::runtime::Runtime {
                     "scopes": ["files"], "addrs": [], "group": null}});
                 let file = json!({"Ok": {"name": name, "size": 4, "mode": 0o777}});
                 let answers = [frame(hello), [frame(file), b"evil".to_vec()].concat()];
+                // Dropping what they ask with would tell them to stop asking.
+                let mut asked = vec![];
                 for a in answers {
-                    let (mut s, _r) = c.accept_bi().await.unwrap();
+                    let (mut s, r) = c.accept_bi().await.unwrap();
+                    asked.push(r);
                     s.write_all(&a).await.unwrap();
                     s.finish().unwrap();
                 }
