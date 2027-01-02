@@ -19,8 +19,18 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn exe() -> Result<PathBuf> {
+#[cfg(unix)]
+pub fn exe() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.canonicalize()?)
+}
+
+/// Without the sign that Windows puts before a full name, which not every
+/// program understands.
+#[cfg(windows)]
+pub fn exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let plain = exe.to_str().and_then(|e| e.strip_prefix(r"\\?\"));
+    Ok(plain.map(PathBuf::from).unwrap_or(exe))
 }
 
 /// Tells one build of this program from another.
@@ -200,15 +210,39 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::app;
 
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
     pub fn install() -> Result<Option<String>> {
         let exe = exe()?;
         let exe = exe.to_str().context("the program path is not plain text")?;
-        let exe = exe.strip_prefix(r"\\?\").unwrap_or(exe);
-        // A minimised window stays on the taskbar, so the owner can always see
-        // that this computer is being shared.
+        // The owner can always see that this computer is being shared: by the icon,
+        // or else by a minimised window, which stays on the taskbar.
+        let app = app::program()?;
+        if let Some(app) = &app {
+            let app_text = app.to_str().context("the program path is not plain text")?;
+            run(
+                "reg",
+                &[
+                    "add",
+                    KEY,
+                    "/v",
+                    "llmrc",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &format!("\"{app_text}\" --tray"),
+                    "/f",
+                ],
+            )?;
+            if !crate::host::running()? {
+                app::start(app, &["--tray"])?;
+            }
+            return Ok(Some(
+                "llmrc shows as an icon next to the clock. To quit it there stops sharing until you next log in".into(),
+            ));
+        }
         let line = format!(
             "cmd /c start \"llmrc: this computer is shared\" /min \"{exe}\" host --service"
         );

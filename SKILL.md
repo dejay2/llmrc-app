@@ -19,6 +19,7 @@ echo "$SECRET" | llmrc exec office --stdin 'docker login --password-stdin'
 ```
 
 - The remote shell is the user's login shell on Mac and Linux, and PowerShell on Windows.
+- **From PowerShell on Windows, double quotes inside the command get lost** on the way. It then runs as something else, or ends with `CANNOT_START`. Use single quotes inside it, each one twice: `llmrc exec office 'Write-Output ''a b'''`. For anything longer, send a script to the shell over there: `$script | llmrc exec office --stdin 'powershell -NoProfile -Command -'`. Bash has no such trouble.
 - The exit code is the command's own. Windows codes that do not fit in 1 to 255 become 1, and the real one is printed. 124 means the time limit was reached. 255 with `error: LINK_LOST` means the link failed.
 - If the link drops, `exec` reconnects and carries on. The command is never run twice. If the other computer restarted llmrc, you get `UNKNOWN_OP`: check what the command did before deciding to run it again.
 - `UNREACHABLE` from `exec` means that the command did not start, so it is safe to try again.
@@ -96,7 +97,7 @@ Errors read `error: CODE: what happened`.
 
 | Code | What to do |
 |---|---|
-| `HUMAN_IN_CONTROL` | A person has taken over. Stop and wait. Do not work around it. |
+| `HUMAN_IN_CONTROL` | A person is using the mouse and keyboard, and the rest of your actions were not done. They let go by being still for about 10 seconds. Wait 15 seconds, take a new picture, as things may have moved, and go on from there. After four tries, stop and tell the user: they may have chosen **Keep control** in the live view. Do not work around it, such as by doing the same with `exec`. |
 | `STOPPED`, `NOT_PAIRED`, `NOT_ALLOWED` | The owner has not allowed this. Ask them. |
 | `TOO_MANY` | Too much at once from this computer, such as more than 4 pictures or live views. Wait for one to end. |
 | `UNREACHABLE` | It is off, offline, not running llmrc, or no way through the routers was found. The message says what the owner can do. |

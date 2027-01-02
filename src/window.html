@@ -109,7 +109,7 @@
 const $ = id => document.getElementById(id);
 const ws = new WebSocket(`ws://${location.host}/ws`);
 const waiting = new Map();
-let next = 1, now = null, sharing = false, ends = 0, drawn = "";
+let app = false, next = 1, now = null, sharing = false, ends = 0, drawn = "";
 // The code shown here: its key, whether we heard of it, and why it ended.
 let code = { key: "", heard: false, over: "" };
 
@@ -154,6 +154,7 @@ ws.onopen = () => ws.send(location.hash.slice(1));
 ws.onmessage = e => {
   if (e.data.startsWith("token ")) return history.replaceState(null, "", "#" + e.data.slice(6));
   const m = JSON.parse(e.data);
+  if (m.app) { app = true; return; }
   if (m.status) return show(m.status);
   if (m.update) return updates(m.update);
   if (m.broken) { $("state").textContent = "Unknown"; $("state").classList.remove("on"); return say(m.broken, true); }
@@ -186,6 +187,7 @@ function show(s) {
   $("about").textContent = sharing
     ? "Only computers you let in can reach it." + (s.at_login ? " It is shared again each time you log in." : "")
     : "Nobody can reach it. You can still control your other computers from here.";
+  if (app) $("about").textContent += " Closing this window leaves llmrc running next to the clock.";
   $("share").hidden = sharing;
   $("unshare").hidden = !sharing;
   $("getcode").textContent = sharing ? "Make a code" : "Share and make a code";

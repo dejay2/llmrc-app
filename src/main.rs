@@ -1,4 +1,6 @@
 mod admin;
+#[cfg(windows)]
+mod app;
 mod client;
 mod config;
 mod desktop;
@@ -20,6 +22,7 @@ mod private;
 mod proto;
 mod router;
 mod service;
+mod skill;
 mod status;
 mod term;
 mod tree;
@@ -40,8 +43,6 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use proto::*;
 use serde::{Deserialize, Serialize};
-
-const GUIDE: &str = include_str!("../SKILL.md");
 
 /// Control another computer: commands, files, ports and its desktop.
 ///
@@ -69,6 +70,9 @@ enum Cmd {
         /// Started by itself, so do not print a code nobody asked for
         #[arg(long, hide = true)]
         service: bool,
+        /// End when standard input is closed, as whoever started it has ended
+        #[arg(long, hide = true)]
+        tied: bool,
     },
     /// Print a one-time code that lets one more computer in
     Pair {
@@ -246,9 +250,10 @@ enum Cmd {
         /// Only print the address
         #[arg(long)]
         no_open: bool,
-        /// There is no terminal to show an error in
+        /// Started by this process, which shows the window and the icon
+        #[cfg(windows)]
         #[arg(long, hide = true)]
-        alone: bool,
+        app: Option<u32>,
     },
     /// Put the newest version on this computer, from another one of yours
     Update(update::Update),
@@ -392,16 +397,16 @@ async fn run(cmd: Option<Cmd>) -> Result<i32> {
                 println!("This computer is no longer shared.");
             }
         }
-        Some(Cmd::Host { service }) => {
+        Some(Cmd::Host { service, tied }) => {
             let first_time = config::peers()?.is_empty();
-            host::run(|| {
+            let ready = || {
                 if first_time && !service {
                     pair(&Grant { allow: vec![] })
                 } else {
                     Ok(())
                 }
-            })
-            .await?;
+            };
+            host::run(ready, tied).await?;
         }
         Some(Cmd::Pair { grant }) => pair(&grant)?,
         Some(Cmd::Devices) => {
@@ -677,10 +682,12 @@ async fn run(cmd: Option<Cmd>) -> Result<i32> {
             let events = script(&script_input()?, || LastShot::load(&host))?;
             act(&host, events, after).await?;
         }
-        Some(Cmd::Window { no_open, alone }) => window::run(!no_open, alone).await?,
+        #[cfg(windows)]
+        Some(Cmd::Window { app: Some(by), .. }) => window::run_app(by).await?,
+        Some(Cmd::Window { no_open, .. }) => window::run(!no_open).await?,
         Some(Cmd::Installer { what }) => return window::installer(what).await,
         Some(Cmd::Update(u)) => update::command(u).await?,
-        Some(Cmd::Skill) => print!("{GUIDE}"),
+        Some(Cmd::Skill) => print!("{}", skill::GUIDE),
     }
     Ok(0)
 }

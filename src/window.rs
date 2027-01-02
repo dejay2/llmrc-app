@@ -26,13 +26,13 @@ use crate::{
     door::Door,
     group, host, owner,
     proto::*,
-    service, status, update,
+    service, skill, status, update,
     view::{self, View},
     vnet,
 };
 
 #[cfg(windows)]
-use crate::lockscreen;
+use crate::{app, lockscreen};
 
 const PAGE: &str = include_str!("window.html");
 /// Held, together with others, by every open window.
@@ -51,6 +51,12 @@ pub enum Installer {
     Start,
     /// Keep this installer for the owner's other computers, if it has a seal
     Keep { file: std::path::PathBuf },
+    /// Put the guide for AI agents where Claude Code finds it
+    Skill {
+        /// Take it away again
+        #[arg(long)]
+        off: bool,
+    },
     /// Undo everything llmrc set up outside its own folders
     Remove,
 }
@@ -58,8 +64,11 @@ pub enum Installer {
 pub async fn installer(what: Installer) -> Result<i32> {
     match what {
         Installer::Close => {
+            // First, as sharing may end with the window.
+            let shared = host::running()?;
             close_all().await?;
-            return Ok(if host::quit().await? { 10 } else { 0 });
+            host::quit().await?;
+            return Ok(if shared { 10 } else { 0 });
         }
         Installer::Start => {
             if !service::installed()? {
@@ -70,6 +79,8 @@ pub async fn installer(what: Installer) -> Result<i32> {
         Installer::Keep { file } => {
             update::keep_file(&file)?;
         }
+        Installer::Skill { off: false } => skill::add()?,
+        Installer::Skill { off: true } => skill::remove()?,
         Installer::Remove => {
             // All of it, even if a part fails.
             let done = [
@@ -81,6 +92,9 @@ pub async fn installer(what: Installer) -> Result<i32> {
                     lockscreen::command(lockscreen::Lockscreen::Off)
                 }),
                 update::forget(),
+                skill::remove(),
+                #[cfg(windows)]
+                app::forget().await,
             ];
             let failed = done.into_iter().filter_map(Result::err);
             let failed: Vec<_> = failed.map(|e| told(&e)).collect();
@@ -185,20 +199,29 @@ struct Window {
     /// A page was open at some time, however short.
     opened: AtomicBool,
     updates: update::Updates,
+    /// The process that shows our pages in windows of its own.
+    app: Option<u32>,
 }
 
-pub async fn run(open: bool, alone: bool) -> Result<()> {
-    let done = serve(open).await;
+pub async fn run(open: bool) -> Result<()> {
     #[cfg(windows)]
-    if alone && let Err(e) = &done {
+    if open && let Some(program) = app::program()? {
+        return app::start(&program, &[]);
+    }
+    serve(open, None).await
+}
+
+/// For `llmrc-window.exe`, which has no terminal to show an error in.
+#[cfg(windows)]
+pub async fn run_app(by: u32) -> Result<()> {
+    let done = serve(false, Some(by)).await;
+    if let Err(e) = &done {
         crate::popup::complain(&told(e));
     }
-    #[cfg(not(windows))]
-    let _ = alone;
     done
 }
 
-async fn serve(open: bool) -> Result<()> {
+async fn serve(open: bool, app: Option<u32>) -> Result<()> {
     // Elsewhere other users can see what a browser is started with. Whoever gets
     // in first could give themselves lasting control, and closing the window when
     // the real browser arrives would come too late. So the owner opens it.
@@ -214,10 +237,11 @@ async fn serve(open: bool) -> Result<()> {
         used: Arc::default(),
         opened: AtomicBool::new(false),
         updates: update::Updates::new(),
+        app,
     });
     if open {
         open_window(&w.door)?;
-    } else {
+    } else if app.is_none() {
         println!("llmrc window: {}", w.door.url());
         println!("Open it on this computer.");
     }
@@ -232,6 +256,7 @@ async fn serve(open: bool) -> Result<()> {
             });
         }
     };
+    // It ends by itself, unless it is there for the icon next to the clock.
     let unused = async {
         let mut quiet = 0;
         loop {
@@ -252,14 +277,28 @@ async fn serve(open: bool) -> Result<()> {
         r = accept => r,
         () = w.updates.run() => unreachable!("it never ends"),
         e = w.door.forced("Open llmrc again") => Err(e),
-        _ = config::asked_to_end(CLOSE) => Ok(()),
+        _ = config::asked_to_end(CLOSE), if app.is_none() => Ok(()),
+        r = for_app(&w) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
-        opened = unused => if opened || !open {
+        opened = unused, if app.is_none() => if opened || !open {
             Ok(())
         } else {
             Err(fail("NO_BROWSER", "the llmrc window did not open. It needs a web browser, such as Microsoft Edge"))
         },
     }
+}
+
+#[cfg(windows)]
+async fn for_app(w: &Window) -> Result<()> {
+    match w.app {
+        Some(by) => app::run(by, &w.door.url(), CLOSE).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(windows))]
+async fn for_app(_: &Window) -> Result<()> {
+    std::future::pending().await
 }
 
 async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
@@ -277,6 +316,9 @@ async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
         anyhow::Ok(())
     };
     let watch = async {
+        if w.app.is_some() {
+            say.send(json!({ "app": true })).await?;
+        }
         let mut last = Value::Null;
         loop {
             let now = match status::status().await {
@@ -332,7 +374,7 @@ async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
 async fn act(w: &Arc<Window>, what: What) -> Result<Value> {
     if let What::View { computer } = what {
         let view = View::open(&computer, 1920, 30, true).await?;
-        let url = view.show()?;
+        let url = view.show(w.app.is_some())?;
         let used = w.used.clone();
         tokio::spawn(async move {
             let _used = used;

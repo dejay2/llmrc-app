@@ -5,7 +5,7 @@
 Control another computer from anywhere, with one small program. Made for AI agents, and for the people working with them.
 
 - **Run commands** that carry on when the connection drops, and never run twice.
-- **See and use the desktop** from the command line, or watch it live in your browser and take over.
+- **See and use the desktop** from the command line, or watch it live and step in.
 - **Copy files** and **reach ports** on the other computer or its network.
 - **Your computers find each other.** Connect a new one to any of them and all of them know it. No account, no company's server, nothing in the middle.
 - **Any program can reach them**, if you switch that on: each computer gets a private address.
@@ -19,16 +19,18 @@ It covers the everyday jobs of SSH, Remote Desktop and Tailscale in a single fil
 
 Run `llmrc-setup.exe` on both computers. It needs no administrator password. As it is [not signed](#what-it-cannot-do-yet), Windows first says that it protected your PC: choose **More info**, then **Run anyway**.
 
-Then open **llmrc** from the Start menu:
+Then open **llmrc** from the Start menu. It has a window of its own, and an icon next to the clock:
 
 1. On the computer you want to control, choose **Share and make a code**, then **Copy the code**. If Windows asks whether llmrc may use the network, choose **Allow**.
 2. On the other one, choose **Enter a code** and paste it.
 
-The same window shows your computers and their screens, decides which of them may control this one, and stops sharing. While a computer is shared there is also a small llmrc window on its taskbar: closing that stops sharing until you next log in.
+The same window shows your computers and their screens, decides which of them may control this one, and stops sharing. Closing it leaves llmrc running. Its icon next to the clock has colour while the computer is shared, and is grey while it is not. Windows may keep that icon behind the small arrow there. Click it to open the window again. **Quit**, with the right mouse button, stops sharing until you next log in.
 
 To update, press **Update** in that window. It gets the newest version from another of your computers, and only installs what has the owner's seal. [docs/updates.md](docs/updates.md) tells how to hand out a new version, and why this is safe. Or run the newer `llmrc-setup.exe` by hand, on the computer itself or through its screen, not with `llmrc exec` or `llmrc shell`: it stops what llmrc started. To remove llmrc, use **Installed apps** in the Windows settings. That keeps its keys and the list of your computers, in `%LOCALAPPDATA%\llmrc`, for if you install it again.
 
 On Linux and Mac, `llmrc window` prints an address that shows the same window in your browser.
+
+The window uses WebView2, which is part of Windows 11 and of most Windows 10. Without it, the same pages open in your browser.
 
 ## Start
 
@@ -96,7 +98,7 @@ Closing a Remote Desktop window locks the PC, and llmrc then has nothing to show
 llmrc lockscreen on
 ```
 
-or open llmrc on that PC and choose **Also work when this PC is locked**. Windows asks for permission, so do this at the PC or through Remote Desktop. From then on `llmrc view` shows the lock screen or login screen. Take control, type your password, and the same view goes on with your desktop.
+or open llmrc on that PC and choose **Also work when this PC is locked**. Windows asks for permission, so do this at the PC or through Remote Desktop. From then on `llmrc view` shows the lock screen or login screen. Click in the picture, type your password, and the same view goes on with your desktop.
 
 - A computer that you gave `view` then also sees the lock screen. One with `control` can also type there. Without your password that gets it no further than somebody who stands at the PC.
 - It works for the person who switched it on. It shows nothing while somebody else is signed in at the PC, and never a "Do you want to allow this app" prompt. While such a prompt waits, also behind the lock screen, the lock screen cannot be used either. The prompt goes away by itself after about two minutes.
@@ -108,13 +110,13 @@ or open llmrc on that PC and choose **Also work when this PC is locked**. Window
 
 ## For AI agents
 
-`llmrc skill` prints a [guide](SKILL.md) written for agents. To add it to Claude Code:
+`llmrc skill` prints a [guide](SKILL.md) written for agents. The Windows installer adds it to Claude Code for you, and each update renews it, unless you changed it. To add it by hand:
 
 ```
 mkdir -p ~/.claude/skills/llmrc && llmrc skill > ~/.claude/skills/llmrc/SKILL.md
 ```
 
-While you hold control in `llmrc view`, the agent cannot use the mouse or keyboard. A key that the other computer does not have, or cannot press right now, is skipped with a message.
+**Watch and step in.** Several people can watch in `llmrc view` while the agent works. Click or type in the picture, and you have control: the agent has to wait. Once you have been still for 10 seconds it can go on. Choose **Keep control** to make it wait until you let go. A key that the other computer does not have, or cannot press right now, is skipped with a message.
 
 ## Everything it does
 
@@ -125,7 +127,7 @@ While you hold control in `llmrc view`, the agent cannot use the mouse or keyboa
 | `cp` | Copy a file either way |
 | `forward` | Reach a port on, or through, the other computer |
 | `shot`, `click`, `move`, `drag`, `scroll`, `type`, `key`, `do` | See and use the desktop |
-| `view` | Live desktop in your browser |
+| `view` | Live desktop, in a window of its own on Windows and in your browser elsewhere |
 | `add`, `forget`, `ping` | Computers you control |
 | `allow`, `remove`, `leave` | Your group of computers |
 | `network on`, `network off` | A private address that any program can use |
@@ -146,7 +148,7 @@ While you hold control in `llmrc view`, the agent cannot use the mouse or keyboa
 - One device can have only so much going on here at once: with only `view`, 32 connections, 64 requests and 4 live views.
 - Each of these logs is set aside at 10 MB, as `audit.log.old` and `error.log.old`, in place of the one before.
 - A copied file gets the name you asked for, never one that the other computer chooses, and other users of this computer cannot change it.
-- `llmrc view` gives the browser its address in a small file that only you can read, `llmrc-view-….html` in your home folder on Linux and Mac. It is deleted once the page is open, or after a minute.
+- On Linux and Mac, `llmrc view` gives the browser its address in a small file that only you can read, `llmrc-view-….html` in your home folder. It is deleted once the page is open, or after a minute.
 - On Linux, llmrc by itself only uses a desktop that runs as you or as root, so another user cannot put a false one in its place. To use any other, set `DISPLAY` before starting llmrc.
 - Nothing another computer says can give anybody control here. It can only add a name and address, or take access away.
 - llmrc runs as you, never as administrator or root. There are two exceptions, and each is there only if you switch it on. The helper of `llmrc network on` only passes packets between the network card and llmrc. The helper of `llmrc lockscreen on` only shows the lock screen of Windows and types there, and only while the PC is locked or nobody is signed in. Neither uses the network itself.

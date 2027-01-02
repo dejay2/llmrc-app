@@ -36,7 +36,7 @@ WebRTC's gain is watching from a phone's browser with nothing installed. Its cos
 ## Video
 
 - H.264 through Cisco's OpenH264, built in. Nothing to install on any system.
-- Shown by the browser's own decoder on a page served only to this computer. That avoids shipping a viewer app.
+- Shown by the browser's own decoder on a page served only to this computer. On Windows that page is in a window of our own, through the WebView2 that comes with Windows. So there is one page to keep, and no second decoder.
 - The host never sends more than the viewer has confirmed, plus what the distance needs. Delay stays short on slow links. Picture quality adapts to that, not to the network library's own estimate, which [a December paper](https://arxiv.org/html/2612.12013) found unreliable for live video.
 
 Graphics-card encoding and Wayland are the next steps. [moq-video](https://docs.rs/moq-video) looks like the best source for both. It changes too fast to depend on today.
