@@ -55,7 +55,12 @@ pub fn add() -> Result<()> {
 pub fn remove() -> Result<()> {
     let file = file()?;
     config::update(WROTE, |wrote: &mut String| {
-        if !wrote.is_empty() && now()?.is_some_and(|b| b == wrote.as_bytes()) {
+        let there = now()?;
+        if there.is_some() && (wrote.is_empty() || there.as_deref() != Some(wrote.as_bytes())) {
+            // Not ours, or not any more. That is also true next time.
+            return Ok(());
+        }
+        if there.is_some() {
             fs::remove_file(&file).with_context(|| format!("cannot delete {}", file.display()))?;
             // Stays if there is something else in it.
             let _ = fs::remove_dir(file.parent().context("no folder")?);

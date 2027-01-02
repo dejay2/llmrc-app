@@ -164,7 +164,7 @@ enum Cmd {
     Cp { from: String, to: String },
     /// Reach a port on or through that computer: 5432, 8080:80 or 8080:nas:80
     Forward { host: String, port: String },
-    /// Watch the desktop live in a browser, and take control if needed
+    /// Watch the desktop live, and step in by clicking or typing in it
     View {
         host: String,
         /// Largest picture width

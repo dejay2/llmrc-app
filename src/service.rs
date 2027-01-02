@@ -28,9 +28,22 @@ pub fn exe() -> Result<PathBuf> {
 /// program understands.
 #[cfg(windows)]
 pub fn exe() -> Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let plain = exe.to_str().and_then(|e| e.strip_prefix(r"\\?\"));
-    Ok(plain.map(PathBuf::from).unwrap_or(exe))
+    Ok(plain(std::env::current_exe()?.canonicalize()?))
+}
+
+#[cfg(windows)]
+fn plain(full: PathBuf) -> PathBuf {
+    let Some(name) = full.to_str().and_then(|f| f.strip_prefix(r"\\?\")) else {
+        return full;
+    };
+    if let Some(share) = name.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}").into();
+    }
+    // Others, such as one without a drive letter, mean something only in full.
+    if name.as_bytes().get(1) == Some(&b':') {
+        return name.into();
+    }
+    full
 }
 
 /// Tells one build of this program from another.
@@ -307,3 +320,21 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn full_names_stay_usable() {
+        for (full, want) in [
+            (r"\\?\C:\a b\llmrc.exe", r"C:\a b\llmrc.exe"),
+            (
+                r"\\?\UNC\server\share\llmrc.exe",
+                r"\\server\share\llmrc.exe",
+            ),
+            (r"\\?\Volume{1}\llmrc.exe", r"\\?\Volume{1}\llmrc.exe"),
+            (r"D:\llmrc.exe", r"D:\llmrc.exe"),
+        ] {
+            assert_eq!(super::plain(full.into()), std::path::Path::new(want));
+        }
+    }
+}

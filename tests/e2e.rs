@@ -1435,6 +1435,19 @@ fn the_guide_for_agents_replaces_only_its_own() {
     assert!(!o.status.success());
     good(&["--off"]);
     assert_eq!(read(&file), "my own");
+    // Also if it is switched on again, as by installing anew.
+    assert!(!run(&[]).status.success());
+    assert_eq!(
+        (read(&file), read(&aside)),
+        ("my own".into(), "by hand".into())
+    );
+    // Nor is the one set aside ever written over.
+    std::fs::remove_file(pc.state().join("skill.json")).unwrap();
+    assert!(text(&run(&[]).stderr).contains("is not ours"));
+    assert_eq!(
+        (read(&file), read(&aside)),
+        ("my own".into(), "by hand".into())
+    );
 }
 
 /// A terminal on this side, as a person would have.

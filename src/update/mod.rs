@@ -763,7 +763,7 @@ pub async fn command(u: Update) -> Result<()> {
             }
             Ok(()) => {
                 #[cfg(windows)]
-                install::start(n.version, crate::window::is_open()?).await?;
+                install::start(n.version, crate::window::is_shown()?).await?;
                 println!(
                     "Installing {}. It goes on by itself, and ends what llmrc does on this computer for a moment. See how it went with: llmrc update --check",
                     n.version

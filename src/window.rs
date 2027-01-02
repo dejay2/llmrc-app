@@ -1,5 +1,5 @@
-//! The llmrc window: the everyday things, by clicking. It is a page in a window
-//! of the browser, and this program does what its buttons say.
+//! The llmrc window: the everyday things, by clicking. It is a page, in a window of
+//! our own or of the browser, and this program does what its buttons say.
 
 use std::{
     sync::{
@@ -37,6 +37,9 @@ use crate::{app, lockscreen};
 const PAGE: &str = include_str!("window.html");
 /// Held, together with others, by every open window.
 const LOCK: &str = "window.lock";
+/// Held, together with others, by every open page. The icon next to the clock has
+/// the lock above, but not this one.
+const PAGE_LOCK: &str = "page.lock";
 /// Exists while the installer waits for all windows to close.
 const CLOSE: &str = "window.close";
 /// More than any request of the page needs.
@@ -111,13 +114,23 @@ fn remove(part: &Part, off: impl FnOnce() -> Result<()>) -> Result<()> {
     if part.is_on_for_us()? { off() } else { Ok(()) }
 }
 
-fn lock_file() -> Result<std::fs::File> {
-    config::private_file(&config::dir()?.join(LOCK), true)
+fn lock_file(name: &str) -> Result<std::fs::File> {
+    config::private_file(&config::dir()?.join(name), true)
 }
 
-/// Is there a window of llmrc on this computer?
-pub fn is_open() -> Result<bool> {
-    match lock_file()?.try_lock() {
+/// Does a window of llmrc run on this computer, or its icon?
+fn is_open() -> Result<bool> {
+    held(LOCK)
+}
+
+/// Can somebody see a window of llmrc on this computer?
+#[cfg(windows)]
+pub fn is_shown() -> Result<bool> {
+    held(PAGE_LOCK)
+}
+
+fn held(lock: &str) -> Result<bool> {
+    match lock_file(lock)?.try_lock() {
         Ok(()) => Ok(false),
         Err(std::fs::TryLockError::WouldBlock) => Ok(true),
         Err(e) => Err(e.into()),
@@ -226,7 +239,7 @@ async fn serve(open: bool, app: Option<u32>) -> Result<()> {
     // in first could give themselves lasting control, and closing the window when
     // the real browser arrives would come too late. So the owner opens it.
     let open = open && cfg!(windows);
-    let lock = lock_file()?;
+    let lock = lock_file(LOCK)?;
     lock.lock_shared()?;
     config::delete(&[CLOSE])?;
     let (door, listener) = Door::open(open).await?;
@@ -305,6 +318,8 @@ async fn page(tcp: TcpStream, w: Arc<Window>) -> Result<()> {
     let Some(ws) = w.door.enter(tcp, PAGE).await? else {
         return Ok(());
     };
+    let shown = lock_file(PAGE_LOCK)?;
+    shown.lock_shared()?;
     let _used = w.used.clone();
     w.opened.store(true, Relaxed);
     let (mut out, mut inn) = ws.split();

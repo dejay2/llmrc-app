@@ -137,6 +137,8 @@ function setKeep(on) {
 function use() {
   if (!may) return false;
   setControl(true);
+  for (const [code, key] of waiting) press(code, key);
+  waiting.clear();
   last = Date.now();
   return true;
 }
@@ -188,23 +190,40 @@ canvas.addEventListener("wheel", e => {
   if (n) { wheel -= n * 100; act({ Scroll: { ...at(e), dx: 0, dy: n } }); }
 }, { passive: false });
 
-const held = new Set();
+// By the key itself: its name changes with Shift, so "1" down can become "!" up.
+const held = new Map();
+// Ctrl, Shift and such, pressed while only watching. They are for the other
+// computer only once something else follows: Alt+Tab is not.
+const waiting = new Map();
+const modifiers = new Set(["Control", "Shift", "Alt", "Meta"]);
+function press(code, key) {
+  const before = held.get(code);
+  if (before !== undefined && before !== key) act({ KeyUp: before });
+  held.set(code, key);
+  act({ KeyDown: key });
+}
 const skip = new Set(["AltGraph", "Dead", "Process", "Unidentified", "NumLock", "ScrollLock", "Fn"]);
 canvas.addEventListener("keydown", e => {
-  if (skip.has(e.key) || !use()) return;
-  e.preventDefault(); held.add(e.key); act({ KeyDown: e.key });
+  if (!may || skip.has(e.key)) return;
+  const code = e.code || e.key;
+  if (!control) {
+    if (modifiers.has(e.key)) return void waiting.set(code, e.key);
+    if (e.key === "Tab") return; // to the buttons
+  }
+  use();
+  e.preventDefault(); press(code, e.key);
 });
 canvas.addEventListener("keyup", e => {
-  if (!control || skip.has(e.key)) return;
+  const code = e.code || e.key, key = held.get(code);
+  waiting.delete(code);
+  if (key === undefined) return;
   e.preventDefault();
-  // Letting go of Shift first changes the name: "A" down can become "a" up.
-  const k = [e.key, e.key.toLowerCase(), e.key.toUpperCase()].find(k => held.has(k)) ?? e.key;
-  held.delete(k); last = Date.now(); act({ KeyUp: k });
+  held.delete(code); last = Date.now(); act({ KeyUp: key });
 });
 function letGo() {
-  for (const k of held) act({ KeyUp: k });
+  for (const k of held.values()) act({ KeyUp: k });
   for (const b of pressed) act({ ButtonUp: names[b] });
-  held.clear(); pressed.clear();
+  held.clear(); pressed.clear(); waiting.clear();
 }
 canvas.addEventListener("pointercancel", letGo);
 canvas.addEventListener("blur", letGo);

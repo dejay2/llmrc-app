@@ -89,11 +89,12 @@ mod show {
         }
     }
 
-    /// Only one runs for each person who is logged in. Returns nothing if there
+    /// Only one runs for each person who is logged in. The first to make the last
+    /// event is the one, and by then it has the others too. Returns nothing if there
     /// is one already, which then does what was `wanted`.
     fn only_one(wanted: usize) -> Result<Option<[usize; 2]>> {
         let mut all = [0; 2];
-        let mut first = true;
+        let mut first = false;
         for (at, (name, _)) in EVENTS.iter().enumerate() {
             let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
             // SAFETY: the name ends in a zero. The handle is never closed, as
@@ -105,7 +106,7 @@ mod show {
             if event.is_null() {
                 return Err(std::io::Error::from_raw_os_error(error as i32).into());
             }
-            first &= error != ERROR_ALREADY_EXISTS;
+            first = error != ERROR_ALREADY_EXISTS;
             all[at] = event as usize;
         }
         if first {
@@ -353,6 +354,13 @@ mod show {
         }
     }
 
+    fn say(llmrc: &mut Option<ChildStdin>, word: &str) {
+        if let Some(l) = llmrc {
+            // If it has ended, we hear of that too.
+            let _ = writeln!(l, "{word}");
+        }
+    }
+
     fn app(wanted: usize) -> Result<()> {
         let Some(events) = only_one(wanted)? else {
             return Ok(());
@@ -375,15 +383,8 @@ mod show {
                 let _ = p.send_event(News::IconClicked);
             }
         }));
-        // Nothing, once we are quitting: llmrc ends when this is closed.
+        // llmrc ends when this is closed.
         let mut llmrc = Some(start_llmrc(to.clone())?);
-        let mut say = move |word: &str| {
-            if let Some(l) = &mut llmrc {
-                // If it has ended, we hear of that too.
-                let _ = writeln!(l, "{word}");
-            }
-        };
-        say(EVENTS[wanted].1);
         let mut tray: Option<Tray> = None;
         let mut kept: Option<WebContext> = None;
         // The window of llmrc itself, and the desktops of others.
@@ -391,9 +392,14 @@ mod show {
         let mut screens: Vec<Page> = vec![];
         on.run(move |event, on, flow| {
             match event {
+                // Nobody is shared before there is an icon to see it by.
                 Event::NewEvents(StartCause::Init) => match Tray::new() {
-                    Ok(t) => tray = Some(t),
+                    Ok(t) => {
+                        tray = Some(t);
+                        say(&mut llmrc, EVENTS[wanted].1);
+                    }
                     Err(e) => {
+                        llmrc = None;
                         super::popup::complain(&format!(
                             "llmrc cannot show its icon next to the clock, so it ends: {e:#}"
                         ));
@@ -441,14 +447,14 @@ mod show {
                     *flow = ControlFlow::Exit;
                     return;
                 }
-                Event::UserEvent(News::Again(at)) => say(EVENTS[at].1),
-                Event::UserEvent(News::IconClicked) => say("show"),
+                Event::UserEvent(News::Again(at)) => say(&mut llmrc, EVENTS[at].1),
+                Event::UserEvent(News::IconClicked) => say(&mut llmrc, "show"),
                 Event::UserEvent(News::Menu(id)) => {
                     if id == "quit" {
                         *flow = ControlFlow::Exit;
                         return;
                     }
-                    say(&id);
+                    say(&mut llmrc, &id);
                 }
                 Event::UserEvent(News::FullScreen(id)) => {
                     if let Some(p) = screens.iter().find(|p| p.window.id() == id) {
