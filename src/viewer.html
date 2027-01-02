@@ -13,7 +13,7 @@
   button { font: inherit; color: inherit; background: #2c3138; border: 1px solid #434a54; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
   button:focus-visible { outline: 2px solid #7ab7ff; outline-offset: 1px; }
   button[aria-pressed=true] { background: #1f6f43; border-color: #2f9a60; }
-  main { flex: 1; min-height: 0; display: grid; place-items: center; }
+  main { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
   canvas { max-width: 100%; max-height: 100%; outline: none; }
   canvas.on { cursor: default; box-shadow: 0 0 0 2px #2f9a60; }
   #msg { position: fixed; inset: auto 0 24px; margin: auto; width: fit-content; max-width: 80%; padding: 10px 16px; border-radius: 8px; background: #40262a; }
