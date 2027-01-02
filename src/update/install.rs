@@ -16,12 +16,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use windows_sys::Win32::{
-    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation},
     Storage::FileSystem::FILE_SHARE_READ,
-    System::{
-        Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-        Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
-    },
+    System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW},
 };
 
 use super::{
@@ -29,7 +25,7 @@ use super::{
     seal::{self, Version, WINDOWS},
     store, turn, version_of,
 };
-use crate::{config, host, proto::*, service, window};
+use crate::{app, config, host, proto::*, service, window};
 
 /// Far longer than it takes. What happens then is not known.
 const TO_INSTALL: Duration = Duration::from_secs(600);
@@ -55,10 +51,6 @@ fn copies() -> Result<[PathBuf; 2]> {
     Ok(["updater.exe", "old-window.exe"].map(|n| dir.join(n)))
 }
 
-fn launcher(program: &Path) -> PathBuf {
-    program.with_file_name("llmrc-window.exe")
-}
-
 /// Starts the copy. It goes on whatever becomes of this program.
 pub async fn start(version: Version, window: bool) -> Result<Child> {
     ready_to_install()?;
@@ -68,7 +60,7 @@ pub async fn start(version: Version, window: bool) -> Result<Child> {
     let program = std::env::current_exe()?;
     let [updater, old_window] = copies()?;
     std::fs::copy(&program, &updater).context("cannot prepare the update")?;
-    std::fs::copy(launcher(&program), &old_window).context("cannot prepare the update")?;
+    std::fs::copy(app::beside(&program), &old_window).context("cannot prepare the update")?;
     write(Report {
         version: version.to_string(),
         error: Some("it was broken off before the end".into()),
@@ -88,11 +80,7 @@ async fn start_copy(
     version: Version,
     window: bool,
 ) -> Result<Child> {
-    // Whoever reads our output must not wait for the copy.
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        // SAFETY: takes numbers. It fails if there is none, which is fine.
-        unsafe { SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0) };
-    }
+    app::keep_output();
     let run = |flags| {
         let mut c = Command::new(updater);
         c.args(["update", "install", "--version", &version.to_string()])
@@ -170,9 +158,10 @@ pub async fn run(program: &Path, version: &str, window: bool) -> Result<()> {
         ..Report::default()
     });
     drop(lock);
-    // If the installer never got to closing it, it is still there.
-    if window && !window::is_open().unwrap_or(false) {
-        Command::new(launcher(program)).spawn()?;
+    // Only the icon is there by now. If the installer never got to closing the
+    // window, this brings it to the front.
+    if window {
+        app::start(&app::beside(program), &[])?;
     }
     wrote
 }
@@ -220,7 +209,7 @@ async fn replace(program: &Path, version: &str) -> Result<()> {
         0 => {}
         // What `PrepareToInstall` says.
         7 => bail!(
-            "llmrc is still running and could not be closed. Close its windows, also the small one on the taskbar, and try again"
+            "llmrc is still running and could not be closed. Choose Quit at its icon next to the clock, close its other windows, and try again"
         ),
         _ => bail!(
             "the installer stopped with code {code}. The details are in {}",
@@ -242,7 +231,7 @@ async fn put_back(program: &Path) -> Result<()> {
     let [old, old_window] = copies()?;
     let both = [
         (&*old, program.to_path_buf()),
-        (&*old_window, launcher(program)),
+        (&*old_window, app::beside(program)),
     ];
     // One that cannot be read is not as it was.
     if both.iter().all(|(a, b)| same(a, b).unwrap_or(false)) {

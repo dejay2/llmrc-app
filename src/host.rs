@@ -91,7 +91,7 @@ const TO_LOG_IN: Duration = Duration::from_secs(5);
 fn taken_over() -> anyhow::Error {
     fail(
         "HUMAN_IN_CONTROL",
-        "a person has taken over the mouse and keyboard. Wait until they hand it back",
+        "a person is using the mouse and keyboard. Wait until they are done, and take a new picture before going on",
     )
 }
 
@@ -194,14 +194,14 @@ pub async fn quit() -> Result<bool> {
     let ended = || Ok(!running()?);
     if !config::ask_to_end(QUIT, ended).await? {
         bail!(
-            "llmrc is still sharing this computer. It may be an older version: close its window on the taskbar, or end it where it was started"
+            "llmrc is still sharing this computer. It may be an older version: close its window on the taskbar, choose Quit at its icon next to the clock, or end it where it was started"
         );
     }
     Ok(true)
 }
 
-/// `ready` runs once others can reach us.
-pub async fn run(ready: impl FnOnce() -> Result<()>) -> Result<()> {
+/// `ready` runs once others can reach us. `tied`: ends with whoever started us.
+pub async fn run(ready: impl FnOnce() -> Result<()>, tied: bool) -> Result<()> {
     let Some(_lock) = claim_to_run().await? else {
         bail!("llmrc is already sharing this computer");
     };
@@ -269,6 +269,7 @@ pub async fn run(ready: impl FnOnce() -> Result<()>) -> Result<()> {
         _ = accept => false,
         _ = shutdown() => false,
         _ = config::asked_to_end(QUIT) => false,
+        () = input_closed(), if tied => false,
         _ = new_identity(host.ep.id()) => true,
     };
     // Commands get two seconds to end by themselves before they are forced.
@@ -297,6 +298,16 @@ async fn new_identity(old: EndpointId) {
             return;
         }
     }
+}
+
+async fn input_closed() {
+    let (say, closed) = tokio::sync::oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        // Nobody writes there, and an error means that it is gone too.
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        drop(say);
+    });
+    let _ = closed.await;
 }
 
 async fn shutdown() {

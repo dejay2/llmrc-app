@@ -1,4 +1,5 @@
-//! The live desktop, shown in the web browser of the person watching.
+//! The live desktop, shown in a page: in our own window on Windows, and elsewhere in
+//! the web browser of the person watching.
 
 use std::{
     sync::{
@@ -22,8 +23,8 @@ pub async fn run(host: &str, max_width: u32, fps: u32, open: bool) -> Result<()>
     println!("{host} desktop: {}", view.door.url());
     println!("Open it on this computer. Press Ctrl+C to stop.");
     if open {
-        match view.door.open_browser() {
-            Ok(()) => println!("If your browser shows no desktop, paste that address into it."),
+        match view.start() {
+            Ok(()) => println!("If no desktop shows, paste that address into a browser."),
             Err(e) => {
                 println!("No browser could be started ({e:#}), so paste that address into one.")
             }
@@ -107,10 +108,26 @@ impl Drop for Watcher {
 }
 
 impl View {
-    /// What the llmrc window should open, unless a browser was started for it.
-    pub fn show(&self) -> Result<Option<String>> {
+    /// In a window of its own where we have one, or else in the browser.
+    fn start(&self) -> Result<()> {
+        #[cfg(windows)]
+        if crate::app::show_screen(&self.door.first_url(), &self.name)? {
+            return Ok(());
+        }
+        self.door.open_browser()
+    }
+
+    /// What the llmrc window should open, unless that is done already. `app`: our
+    /// own program shows that window, and opens another.
+    pub fn show(&self, app: bool) -> Result<Option<String>> {
+        #[cfg(windows)]
+        if app {
+            crate::app::tell(&format!("screen {} {}", self.door.first_url(), self.name));
+            return Ok(None);
+        }
+        let _ = app;
         if cfg!(windows) {
-            return self.door.open_browser().map(|()| None);
+            return self.start().map(|()| None);
         }
         // That window has let its owner in, so it can pass on the address
         // unseen by others.

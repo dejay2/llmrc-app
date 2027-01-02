@@ -1374,6 +1374,82 @@ fn starting_by_itself_opens_no_door() {
     me.ok(&["add", &code, "--name", "second", "--mine"]);
 }
 
+/// On Windows sharing belongs to the icon next to the clock, and must never go on
+/// without it.
+#[test]
+fn sharing_can_end_with_whoever_started_it() {
+    let pc = Pc::new("tied");
+    let port = pc.state().join("port.json");
+    let mut c = pc.cmd(&["host", "--service", "--tied"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut host = Sharing(c.spawn().unwrap());
+    wait_for("the host to start", || port.exists());
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(host.0.try_wait().unwrap().is_none());
+    drop(host.0.stdin.take());
+    wait_for("the host to end", || host.0.try_wait().unwrap().is_some());
+    assert!(host.0.wait().unwrap().success());
+}
+
+#[test]
+fn the_guide_for_agents_replaces_only_its_own() {
+    let pc = Pc::new("guide");
+    let claude = pc.0.join("claude");
+    let file = claude.join("skills/llmrc/SKILL.md");
+    let aside = file.with_file_name("SKILL.old.md");
+    let run = |args: &[&str]| {
+        let mut c = pc.cmd(&[&["installer", "skill"], args].concat());
+        c.env("CLAUDE_CONFIG_DIR", &claude).output().unwrap()
+    };
+    let good = |args: &[&str]| {
+        let o = run(args);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+    };
+    let read = |f: &Path| std::fs::read_to_string(f).unwrap();
+    let guide = pc.ok(&["skill"]);
+
+    good(&[]);
+    good(&[]);
+    assert_eq!(read(&file), guide);
+    // One of an older version, which we wrote ourselves.
+    std::fs::write(&file, "older").unwrap();
+    std::fs::write(pc.state().join("skill.json"), "\"older\"").unwrap();
+    good(&[]);
+    assert_eq!(read(&file), guide);
+    assert!(!aside.exists());
+    good(&["--off"]);
+    assert!(!file.parent().unwrap().exists());
+
+    // Put there by hand, before the installer did it.
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "by hand").unwrap();
+    good(&["--off"]);
+    assert_eq!(read(&file), "by hand");
+    good(&[]);
+    assert_eq!((read(&file), read(&aside)), (guide, "by hand".into()));
+
+    // Changed since.
+    std::fs::write(&file, "my own").unwrap();
+    let o = run(&[]);
+    assert!(text(&o.stderr).contains("was changed by somebody"));
+    assert!(!o.status.success());
+    good(&["--off"]);
+    assert_eq!(read(&file), "my own");
+    // Also if it is switched on again, as by installing anew.
+    assert!(!run(&[]).status.success());
+    assert_eq!(
+        (read(&file), read(&aside)),
+        ("my own".into(), "by hand".into())
+    );
+    // Nor is the one set aside ever written over.
+    std::fs::remove_file(pc.state().join("skill.json")).unwrap();
+    assert!(text(&run(&[]).stderr).contains("is not ours"));
+    assert_eq!(
+        (read(&file), read(&aside)),
+        ("my own".into(), "by hand".into())
+    );
+}
+
 /// A terminal on this side, as a person would have.
 struct Screenful {
     out: Arc<Mutex<Vec<u8>>>,

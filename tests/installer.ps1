@@ -22,7 +22,9 @@ function Check($what, [scriptblock] $is, $seconds = 25) {
 function Running($with) {
   @(Get-CimInstance Win32_Process -Filter "Name='llmrc.exe'" | Where-Object { $_.ExecutablePath -eq "$app\llmrc.exe" -and $_.CommandLine -like "*$with*" })
 }
-function Install($tasks = 'desktop,path') {
+# The pages in windows of our own, rather than in a browser.
+function Shown { @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*--webview-exe-name=llmrc-window.exe*' -and $_.CommandLine -like '*--type=renderer*' }) }
+function Install($tasks = 'desktop,path,skill') {
   $p = Start-Process $Setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/TASKS=`"$tasks`"", "/LOG=$Pictures\install.log" -PassThru
   if (-not $p.WaitForExit(90000)) { throw 'the installer hangs' }
   if ($p.ExitCode) { Get-Content "$Pictures\install.log" -Tail 40; throw "the installer failed: $($p.ExitCode)" }
@@ -113,20 +115,38 @@ function Updated($what) {
 function Version { try { (& "$app\llmrc.exe" --version) -replace '^llmrc ' } catch { } }
 function Programs { (Get-FileHash "$app\llmrc.exe", "$app\llmrc-window.exe").Hash -join ' ' }
 
+$skill = "$env:USERPROFILE\.claude\skills\llmrc\SKILL.md"
 $before = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 Install
 Check 'the programs are there' { (Test-Path "$app\llmrc.exe") -and (Test-Path "$app\llmrc-window.exe") }
 Check 'it is in the Start menu' { Test-Path $menu }
 Check 'terminals find it' { (Get-ItemProperty HKCU:\Environment).Path -like "*$app*" }
 Check 'nothing is shared yet' { -not (Running 'host') -and -not (AtLogin) }
+Check 'Claude Code finds the guide' { (Get-Content $skill -TotalCount 2)[1] -eq 'name: llmrc' }
 
 Start-Process $menu
-Check 'the window opens' { (Running 'window --alone') -and (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -like '*--app=http://127.0.0.1*') }
+Check 'the window opens' { (Running 'window --app') -and (Shown) } 60
 Start-Sleep 6 # for the page to draw
 Picture 'window'
+$app1 = (Get-Process llmrc-window).Id
+Start-Process $menu
+Start-Sleep 3
+if ((Get-Process llmrc-window).Id -ne $app1) { throw 'opening it again started a second one' }
+# As with the X in its corner.
+(Get-Process llmrc-window).CloseMainWindow() | Out-Null
+Check 'closing the window leaves the icon' { -not (Shown) -and (Get-Process llmrc-window).Id -eq $app1 -and (Running 'window --app') }
+Start-Process $menu
+Check 'the window comes back from the icon' { (Shown) -and (Get-Process llmrc-window).Id -eq $app1 } 60
 
 Click '{"id":1,"do":"share"}' | Out-Null
 Check 'it is shared, and will be at the next login' { (Running 'host --service') -and (AtLogin) }
+Check 'the icon starts at login, and sharing ends with it' { (AtLogin) -like '*llmrc-window.exe" --tray' -and (Running 'host --service --tied') }
+Stop-Process -Name llmrc-window -Force
+Check 'nobody is shared without the icon' { -not (Running '') }
+Start-Process "$app\llmrc-window.exe" -ArgumentList '--tray'
+Check 'as at login, it is shared without a window' { (Running 'host --service') -and -not (Shown) }
+Start-Process $menu
+Check 'and the window opens when asked' { Shown } 60
 $code = (Click '{"id":1,"do":"code"}').code
 if ($code -notlike 'llmrc-*') { throw "no code: $code" }
 Start-Sleep 4
@@ -135,7 +155,7 @@ Picture 'shared'
 $old = (Running 'host --service').ProcessId
 Install
 Check 'the update shares it again' { (Running 'host --service') -and (Running 'host --service').ProcessId -ne $old }
-Check 'the update closed the old window' { -not (Running 'window --alone') }
+Check 'the update closed the old window' { -not (Shown) -and (Running 'window --app') }
 
 # ---- updates ----
 # Another computer of the same person, here on the same one. It has the newer version.
@@ -188,7 +208,7 @@ New-Item -ItemType Directory "$app\licences\wintun.txt\in the way" -Force | Out-
 $why = Press-Update '99.0.0'
 Check 'after a failure halfway the old version is back' { (Programs) -eq $old } 120
 Check 'and shared again' { Running 'host --service' } 60
-Check 'and its window opens' { Running 'window --alone' } 60
+Check 'and its window opens' { Shown } 60
 $page = Open-Page
 do { $said = Hear $page } until ($said.update)
 $page.ws.Dispose()
@@ -221,7 +241,7 @@ $why = Press-Update '99.0.0'
 if ($why) { throw "the update failed: $why" }
 Updated 'the update'
 Check 'it is shared as before' { (Running 'host --service') -and (AtLogin) } 60
-Check 'the window comes back' { (Running 'window --alone') -and (Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object CommandLine -like '*--app=http://127.0.0.1*') } 60
+Check 'the window comes back' { (Running 'window --app') -and (Shown) } 60
 Check 'its keys are the same' { ((Get-FileHash "$mine\host.key", "$mine\device.key").Hash -join ' ') -eq $keys }
 Check 'it still knows the other computer' { (& "$app\llmrc.exe" exec $other hostname) -eq (hostname) }
 Check 'terminals still find it' { (Get-ItemProperty HKCU:\Environment).Path -like "*$app*" }
@@ -250,6 +270,7 @@ Install
 Click '{"id":1,"do":"stop_sharing"}' | Out-Null
 Check 'sharing stops' { -not (Running 'host') -and -not (AtLogin) }
 Install ''
+Check 'without that task, the guide for Claude Code is gone' { -not (Test-Path $skill) }
 Check 'without that task, terminals no longer find it' { (Get-ItemProperty HKCU:\Environment).Path -notlike "*$app*" }
 Check 'the update does not share what was not shared' { -not (Running 'host') }
 
@@ -280,6 +301,7 @@ Check 'nothing runs any more' { -not (Running '') }
 Check 'the programs are gone' { -not (Test-Path $app) }
 Check 'the lock screen helper is gone' { -not (Test-Path $helper) -and -not (Get-ScheduledTask llmrc-lockscreen -ErrorAction SilentlyContinue) }
 Check 'nothing starts at login' { -not (AtLogin) }
+Check 'its window is gone with all it kept' { -not (Get-Process llmrc-window -ErrorAction Ignore) -and -not (Test-Path "$mine\webview") -and -not (Test-Path $skill) }
 Check 'it is not in the Start menu' { -not (Test-Path $menu) }
 $after = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
 $want = @($before.TrimEnd(';'), 'C:\after' | Where-Object { $_ }) -join ';'

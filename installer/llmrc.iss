@@ -37,6 +37,7 @@ RestartApplications=no
 [Tasks]
 Name: desktop; Description: "Put an icon on the desktop"
 Name: path; Description: "Let terminals and AI agents on this computer use the llmrc command"
+Name: skill; Description: "Teach Claude Code on this computer how to use llmrc"
 
 [Files]
 Source: "{#From}\llmrc.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,7 +82,7 @@ begin
   if (Code = 0) or (Code = 10) then
     WasShared := Code = 10
   else
-    Result := 'llmrc is still running and could not be closed. Close its windows, also the small one on the taskbar, and try again.';
+    Result := 'llmrc is still running and could not be closed. Choose Quit at its icon next to the clock, close its other windows, and try again.';
 end;
 
 { The folders that terminals look in, between semicolons to find a whole one. }
@@ -144,6 +145,11 @@ begin
     AddToPath()
   else
     RemoveFromPath();
+  { If it fails, the log has the reason. llmrc itself works without it. }
+  if WizardIsTaskSelected('skill') then
+    Llmrc('skill', Code)
+  else
+    Llmrc('skill --off', Code);
   { So that the other computers can get this version from here. Only one with the
     owner's seal is kept, and nobody needs to hear of another. }
   Llmrc('keep ' + AddQuotes(ExpandConstant('{srcexe}')), Code);

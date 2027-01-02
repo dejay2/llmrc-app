@@ -19,8 +19,31 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn exe() -> Result<PathBuf> {
+#[cfg(unix)]
+pub fn exe() -> Result<PathBuf> {
     Ok(std::env::current_exe()?.canonicalize()?)
+}
+
+/// Without the sign that Windows puts before a full name, which not every
+/// program understands.
+#[cfg(windows)]
+pub fn exe() -> Result<PathBuf> {
+    Ok(plain(std::env::current_exe()?.canonicalize()?))
+}
+
+#[cfg(windows)]
+fn plain(full: PathBuf) -> PathBuf {
+    let Some(name) = full.to_str().and_then(|f| f.strip_prefix(r"\\?\")) else {
+        return full;
+    };
+    if let Some(share) = name.strip_prefix(r"UNC\") {
+        return format!(r"\\{share}").into();
+    }
+    // Others, such as one without a drive letter, mean something only in full.
+    if name.as_bytes().get(1) == Some(&b':') {
+        return name.into();
+    }
+    full
 }
 
 /// Tells one build of this program from another.
@@ -200,15 +223,39 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::app;
 
     const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
     pub fn install() -> Result<Option<String>> {
         let exe = exe()?;
         let exe = exe.to_str().context("the program path is not plain text")?;
-        let exe = exe.strip_prefix(r"\\?\").unwrap_or(exe);
-        // A minimised window stays on the taskbar, so the owner can always see
-        // that this computer is being shared.
+        // The owner can always see that this computer is being shared: by the icon,
+        // or else by a minimised window, which stays on the taskbar.
+        let app = app::program()?;
+        if let Some(app) = &app {
+            let app_text = app.to_str().context("the program path is not plain text")?;
+            run(
+                "reg",
+                &[
+                    "add",
+                    KEY,
+                    "/v",
+                    "llmrc",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &format!("\"{app_text}\" --tray"),
+                    "/f",
+                ],
+            )?;
+            if !crate::host::running()? {
+                app::start(app, &["--tray"])?;
+            }
+            return Ok(Some(
+                "llmrc shows as an icon next to the clock. To quit it there stops sharing until you next log in".into(),
+            ));
+        }
         let line = format!(
             "cmd /c start \"llmrc: this computer is shared\" /min \"{exe}\" host --service"
         );
@@ -273,3 +320,21 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn full_names_stay_usable() {
+        for (full, want) in [
+            (r"\\?\C:\a b\llmrc.exe", r"C:\a b\llmrc.exe"),
+            (
+                r"\\?\UNC\server\share\llmrc.exe",
+                r"\\server\share\llmrc.exe",
+            ),
+            (r"\\?\Volume{1}\llmrc.exe", r"\\?\Volume{1}\llmrc.exe"),
+            (r"D:\llmrc.exe", r"D:\llmrc.exe"),
+        ] {
+            assert_eq!(super::plain(full.into()), std::path::Path::new(want));
+        }
+    }
+}

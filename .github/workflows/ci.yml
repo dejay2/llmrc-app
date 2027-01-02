@@ -62,6 +62,7 @@ jobs:
           export DISPLAY=:77
           openbox &
           cargo test --locked --no-fail-fast -- --include-ignored
+          node --experimental-websocket tests/view.mjs target/debug/llmrc
       - if: runner.os != 'Linux'
         timeout-minutes: 15
         run: cargo test --locked --no-fail-fast -- --include-ignored

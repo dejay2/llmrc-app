@@ -13,7 +13,7 @@
   button { font: inherit; color: inherit; background: #2c3138; border: 1px solid #434a54; border-radius: 6px; padding: 5px 12px; cursor: pointer; }
   button:focus-visible { outline: 2px solid #7ab7ff; outline-offset: 1px; }
   button[aria-pressed=true] { background: #1f6f43; border-color: #2f9a60; }
-  main { flex: 1; min-height: 0; display: grid; place-items: center; }
+  main { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; }
   canvas { max-width: 100%; max-height: 100%; outline: none; }
   canvas.on { cursor: default; box-shadow: 0 0 0 2px #2f9a60; }
   #msg { position: fixed; inset: auto 0 24px; margin: auto; width: fit-content; max-width: 80%; padding: 10px 16px; border-radius: 8px; background: #40262a; }
@@ -22,7 +22,8 @@
 <header>
   <b>{{HOST}}</b><span id="info" role="status">Connecting...</span><span id="gap"></span>
   <button id="paste" hidden>Type my clipboard</button>
-  <button id="take" aria-pressed="false" hidden>Take control</button>
+  <button id="keep" aria-pressed="false" title="Others, such as an AI agent, then wait until you let go" hidden>Keep control</button>
+  <button id="full">Full screen</button>
 </header>
 <main><canvas id="c" tabindex="0" aria-label="Live desktop"></canvas></main>
 <div id="msg" role="alert"></div>
@@ -31,7 +32,7 @@ const $ = id => document.getElementById(id);
 const canvas = $("c"), ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
 const ws = new WebSocket(`ws://${location.host}/ws`);
 ws.binaryType = "arraybuffer";
-let decoder, control = false, frames = 0, bytes = 0, broken = false;
+let decoder, may = false, control = false, keep = false, last = 0, frames = 0, bytes = 0, broken = false;
 
 let fade;
 // Trouble that is over by itself goes away after a while.
@@ -103,29 +104,62 @@ ws.onmessage = e => {
     history.replaceState(null, "", "#" + e.data.slice(6));
   } else if (e.data.startsWith("ready")) {
     $("info").textContent = "Watching";
-    $("take").hidden = !e.data.includes("control");
+    may = e.data.includes("control");
+    $("keep").hidden = $("paste").hidden = !may;
   } else if (e.data.startsWith("NOT_DONE: ")) say(e.data.slice(10), 8000); // control goes on
+  else if (e.data.startsWith("HUMAN_IN_CONTROL: ")) { setControl(false); say("Somebody else is using it. You can go on watching.", 8000); }
   else { say(e.data); setControl(false); }
 };
-ws.onclose = () => { $("info").textContent = "Disconnected"; setControl(false); if (!$("msg").textContent) say("The link closed. Close this page and open it again from llmrc."); };
+ws.onclose = () => { $("info").textContent = "Disconnected"; may = false; setControl(false); if (!$("msg").textContent) say("The link closed. Close this page and open it again from llmrc."); };
 setInterval(() => {
-  if (ws.readyState === 1 && current) $("info").textContent = `${control ? "In control" : "Watching"} · ${frames} fps · ${(bytes / 125000).toFixed(1)} Mbit/s`;
+  if (ws.readyState === 1 && current) $("info").textContent = `${keep ? "You keep control" : control ? "You are in control" : may ? "Watching. Click the picture to use it" : "Watching"} · ${frames} fps · ${(bytes / 125000).toFixed(1)} Mbit/s`;
   frames = bytes = 0;
 }, 1000);
 
+// Whoever uses the mouse or keyboard has control, and all others wait. So let go
+// as soon as the person has been still for a while, unless they want to keep it.
+const REST = 10000;
 function setControl(on) {
+  if (!on) setKeep(false);
   if (on === control) return;
+  if (!on) letGo();
   control = on;
   send("c", new Uint8Array([on ? 1 : 0]));
-  $("take").setAttribute("aria-pressed", on);
-  $("take").textContent = on ? "Hand back control" : "Take control";
-  $("paste").hidden = !on;
   canvas.classList.toggle("on", on);
-  if (on) { say(""); canvas.focus(); }
+  if (on) say("");
 }
-$("take").onclick = () => setControl(!control);
+function setKeep(on) {
+  keep = on;
+  $("keep").setAttribute("aria-pressed", on);
+  $("keep").textContent = on ? "Let go of control" : "Keep control";
+}
+// The person does something. Returns whether that may reach the other computer.
+function use() {
+  if (!may) return false;
+  setControl(true);
+  for (const [code, key] of waiting) press(code, key);
+  waiting.clear();
+  last = Date.now();
+  return true;
+}
+setInterval(() => {
+  if (control && !keep && !held.size && !pressed.size && Date.now() - last >= REST) setControl(false);
+}, 500);
+// Browsers slow down the clock of a page that nobody sees.
+document.addEventListener("visibilitychange", () => { if (document.hidden && !keep) setControl(false); });
+$("keep").onclick = () => {
+  if (keep) setControl(false);
+  else if (use()) setKeep(true);
+  canvas.focus();
+};
+$("full").onclick = () => {
+  if (window.ipc) window.ipc.postMessage("full screen"); // in our own window
+  else if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+  canvas.focus();
+};
 $("paste").onclick = async () => {
-  try { const t = await navigator.clipboard.readText(); if (t) act({ Text: t }); }
+  try { const t = await navigator.clipboard.readText(); if (t && use()) act({ Text: t }); }
   catch { say("The browser did not allow reading the clipboard."); }
   canvas.focus();
 };
@@ -136,38 +170,62 @@ const at = e => {
 };
 const names = ["Left", "Middle", "Right"].map(s => s.toLowerCase());
 let move = null;
+const pressed = new Set();
 const flush = () => { if (move) { act({ Move: move }); move = null; } };
-canvas.addEventListener("pointermove", e => { if (control) { if (!move) requestAnimationFrame(flush); move = at(e); } });
+canvas.addEventListener("pointermove", e => { if (control) { last = Date.now(); if (!move) requestAnimationFrame(flush); move = at(e); } });
 canvas.addEventListener("pointerdown", e => {
-  if (!control || !names[e.button]) return;
+  if (!names[e.button] || !use()) return;
   e.preventDefault(); canvas.focus(); canvas.setPointerCapture(e.pointerId); move = null;
+  pressed.add(e.button);
   act({ Move: at(e) }, { ButtonDown: names[e.button] });
 });
-canvas.addEventListener("pointerup", e => { if (names[e.button]) { move = null; act({ Move: at(e) }, { ButtonUp: names[e.button] }); } });
-canvas.addEventListener("contextmenu", e => { if (control) e.preventDefault(); });
+canvas.addEventListener("pointerup", e => { if (pressed.delete(e.button)) { last = Date.now(); move = null; act({ Move: at(e) }, { ButtonUp: names[e.button] }); } });
+canvas.addEventListener("contextmenu", e => { if (may) e.preventDefault(); });
 let wheel = 0;
 canvas.addEventListener("wheel", e => {
-  if (!control) return;
+  if (!use()) return;
   e.preventDefault();
   wheel += e.deltaMode ? e.deltaY * 40 : e.deltaY;
   const n = Math.trunc(wheel / 100);
   if (n) { wheel -= n * 100; act({ Scroll: { ...at(e), dx: 0, dy: n } }); }
 }, { passive: false });
 
-const held = new Set();
+// By the key itself: its name changes with Shift, so "1" down can become "!" up.
+const held = new Map();
+// Ctrl, Shift and such, pressed while only watching. They are for the other
+// computer only once something else follows: Alt+Tab is not.
+const waiting = new Map();
+const modifiers = new Set(["Control", "Shift", "Alt", "Meta"]);
+function press(code, key) {
+  const before = held.get(code);
+  if (before !== undefined && before !== key) act({ KeyUp: before });
+  held.set(code, key);
+  act({ KeyDown: key });
+}
 const skip = new Set(["AltGraph", "Dead", "Process", "Unidentified", "NumLock", "ScrollLock", "Fn"]);
 canvas.addEventListener("keydown", e => {
-  if (!control || skip.has(e.key)) return;
-  e.preventDefault(); held.add(e.key); act({ KeyDown: e.key });
+  if (!may || skip.has(e.key)) return;
+  const code = e.code || e.key;
+  if (!control) {
+    if (modifiers.has(e.key)) return void waiting.set(code, e.key);
+    if (e.key === "Tab") return; // to the buttons
+  }
+  use();
+  e.preventDefault(); press(code, e.key);
 });
 canvas.addEventListener("keyup", e => {
-  if (!control || skip.has(e.key)) return;
+  const code = e.code || e.key, key = held.get(code);
+  waiting.delete(code);
+  if (key === undefined) return;
   e.preventDefault();
-  // Letting go of Shift first changes the name: "A" down can become "a" up.
-  const k = [e.key, e.key.toLowerCase(), e.key.toUpperCase()].find(k => held.has(k)) ?? e.key;
-  held.delete(k); act({ KeyUp: k });
+  held.delete(code); last = Date.now(); act({ KeyUp: key });
 });
-const letGo = () => { for (const k of held) act({ KeyUp: k }); held.clear(); };
+function letGo() {
+  for (const k of held.values()) act({ KeyUp: k });
+  for (const b of pressed) act({ ButtonUp: names[b] });
+  held.clear(); pressed.clear(); waiting.clear();
+}
+canvas.addEventListener("pointercancel", letGo);
 canvas.addEventListener("blur", letGo);
 addEventListener("blur", letGo);
 </script>
